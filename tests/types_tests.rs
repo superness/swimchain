@@ -472,7 +472,7 @@ fn test_bech32m_roundtrip() {
 fn test_address_starts_with_cs1() {
     let id = IdentityId::from_bytes([0x00; 32]);
     let encoded = encode_address(&id);
-    assert!(encoded.starts_with("sw1"), "address should start with cs1");
+    assert!(encoded.starts_with("cs1"), "address should start with cs1");
 }
 
 #[test]

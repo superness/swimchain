@@ -389,7 +389,7 @@ impl BranchSubscriptionManager {
 
         self.all_subscriptions()
             .into_iter()
-            .filter(|e| e.last_access < cutoff)
+            .filter(|e| e.last_access <= cutoff)
             .map(|e| e.branch_id())
             .collect()
     }
@@ -616,8 +616,13 @@ mod tests {
         // Currently at 60MB, over budget by 10MB
         assert!(manager.is_over_budget());
 
-        // Touch space2 to make it most recently used
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // Make space1 and space3 older. last_access counts whole seconds, so a
+        // short sleep would leave all three equal.
+        for space in [space1, space3] {
+            for entry in manager.subscriptions.get_mut(&space).unwrap().values_mut() {
+                entry.last_access -= 10;
+            }
+        }
         manager.touch(&space2, &branch);
 
         // Make room for 10MB more (need to free 20MB since we're already 10MB over)
@@ -688,7 +693,7 @@ mod tests {
         manager.subscribe(space2, branch.clone());
 
         // Both should be active (just subscribed)
-        let inactive = manager.find_inactive_branches(1);
+        let inactive = manager.find_inactive_branches(60);
         assert!(inactive.is_empty());
 
         // With 0 threshold, all should be "inactive"

@@ -28,6 +28,9 @@ export default defineConfig({
   ],
   resolve: {
     alias: { '@': path.resolve(__dirname, './src') },
+    // The linked `@swimchain/react` folder imports these. Look them up from
+    // here: a clean checkout (CI) has no node_modules beside that folder.
+    dedupe: ['@swimchain/core', '@noble/ciphers', '@noble/curves', '@noble/hashes', 'hash-wasm'],
   },
   optimizeDeps: {
     exclude: ['@swimchain/core', '@swimchain/react'],

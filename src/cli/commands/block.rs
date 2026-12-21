@@ -258,9 +258,12 @@ fn parse_hex(s: &str) -> Result<Vec<u8>> {
 
 /// Parse identifier as either height (number) or hash (hex)
 fn parse_block_identifier(s: &str) -> Result<BlockIdentifier> {
-    // Try parsing as a number first
-    if let Ok(height) = s.parse::<u64>() {
-        return Ok(BlockIdentifier::Height(height));
+    // Try parsing as a number first. 64 characters is always a hash: one made
+    // of digits with enough leading zeros would otherwise parse as a height.
+    if s.len() != 64 {
+        if let Ok(height) = s.parse::<u64>() {
+            return Ok(BlockIdentifier::Height(height));
+        }
     }
 
     // Otherwise, treat as hex hash

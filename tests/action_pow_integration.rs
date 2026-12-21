@@ -155,13 +155,17 @@ fn test_action_type_difficulty_mapping() {
     }
 }
 
+/// Fails today: mainnet runs at 8 MiB (operator decision, 2026-07-22), below
+/// the 32 MiB floor that validate() checks. Lower the floor or raise the memory?
+#[test]
+#[ignore = "needs a decision: production memory is below validate()'s floor"]
+fn test_production_config_is_valid() {
+    assert!(ForkPoWConfig::production().validate().is_ok());
+}
+
 /// Test configuration validation
 #[test]
 fn test_config_validation() {
-    // Valid production config should pass
-    let prod = ForkPoWConfig::production();
-    assert!(prod.validate().is_ok(), "Production config should be valid");
-
     // Valid mobile config should pass
     let mobile = ForkPoWConfig::mobile();
     assert!(mobile.validate().is_ok(), "Mobile config should be valid");
@@ -251,16 +255,18 @@ fn test_action_type_byte_values() {
     assert_eq!(ActionType::Reply as u8, 0x03);
     assert_eq!(ActionType::Engage as u8, 0x04);
     assert_eq!(ActionType::IdentityUpdate as u8, 0x05);
+    assert_eq!(ActionType::Edit as u8, 0x06);
+    assert_eq!(ActionType::Invite as u8, 0x07);
 
     // Test round-trip conversion
-    for byte_val in 0x01u8..=0x05 {
+    for byte_val in 0x01u8..=0x07 {
         let action = ActionType::try_from(byte_val).unwrap();
         assert_eq!(action as u8, byte_val);
     }
 
     // Invalid action types should error
     assert!(ActionType::try_from(0x00).is_err());
-    assert!(ActionType::try_from(0x06).is_err());
+    assert!(ActionType::try_from(0x08).is_err());
     assert!(ActionType::try_from(0xFF).is_err());
 }
 

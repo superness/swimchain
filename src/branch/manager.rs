@@ -809,6 +809,15 @@ impl<'a> BranchManager<'a> {
             false
         };
 
+        // A fracture may just have moved this very thread: report where it is now.
+        let path = if fracture_triggered {
+            self.store
+                .get_thread_branch(&block.space_id, &block.thread_root_id)?
+                .unwrap_or(path)
+        } else {
+            path
+        };
+
         Ok((path, fracture_triggered))
     }
 

@@ -189,10 +189,10 @@ mod tests {
     #[test]
     fn test_api_error_display() {
         let err = ApiError::NoIdentity;
-        assert_eq!(format!("{}", err), "No identity set");
+        assert!(format!("{}", err).contains("set up your identity"));
 
         let err = ApiError::ContentNotFound(ContentId::from_bytes([0u8; 32]));
-        assert!(format!("{}", err).contains("Content not found"));
+        assert!(format!("{}", err).contains("could not be found"));
     }
 
     #[test]

@@ -561,9 +561,11 @@ fn test_spec_03_argon2id_parameters() {
     use swimchain::crypto::action_pow::ForkPoWConfig;
 
     let prod = ForkPoWConfig::production();
-    assert_eq!(prod.memory_kib, 65536, "Production memory should be 64 MiB");
-    assert_eq!(prod.iterations, 3, "Production iterations should be 3");
-    assert_eq!(prod.parallelism, 4, "Production parallelism should be 4");
+    // The spec targets 64 MiB / 3 / 4. Mainnet deliberately runs lighter
+    // (operator decision, 2026-07-22; see ForkPoWConfig::production).
+    assert_eq!(prod.memory_kib, 8192, "Production memory should be 8 MiB");
+    assert_eq!(prod.iterations, 1, "Production iterations should be 1");
+    assert_eq!(prod.parallelism, 2, "Production parallelism should be 2");
 
     let mobile = ForkPoWConfig::mobile();
     assert_eq!(mobile.memory_kib, 65536, "Mobile memory should be 64 MiB");
@@ -593,8 +595,9 @@ fn test_spec_03_verification_recomputes_hash() {
 
     let mut solution = compute_pow(&challenge, &config).unwrap();
 
-    // Tamper with the stored hash
-    solution.hash[0] ^= 0xFF;
+    // Tamper with the stored hash, away from its leading zeros: those are
+    // checked first and would be rejected as DifficultyNotMet.
+    solution.hash[31] ^= 0xFF;
 
     let result = verify_pow(&solution, &config, current_timestamp());
     assert!(

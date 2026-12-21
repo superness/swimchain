@@ -23,6 +23,10 @@ use swimchain::crypto::action_pow::{
 use swimchain::crypto::{current_timestamp, sha256};
 use swimchain::types::error::ActionPowError;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 // =============================================================================
 // UNIT TESTS: PoW Validation Logic
 // =============================================================================
@@ -402,15 +406,15 @@ fn test_pow_difficulty_levels() {
 // =============================================================================
 
 #[test]
-fn test_pow_testnet_config_faster() {
-    // Testnet config should allow faster PoW for testing
+fn test_pow_testnet_config_not_heavier() {
+    // Mainnet matches testnet by operator decision (2026-07-22), so testnet is
+    // no longer strictly faster; it must never be the heavier of the two.
     let testnet = ForkPoWConfig::testnet();
     let production = ForkPoWConfig::production();
 
-    // Testnet should have less memory or iterations
     assert!(
-        testnet.memory_kib < production.memory_kib || testnet.iterations < production.iterations,
-        "Testnet config should be faster than production"
+        testnet.memory_kib <= production.memory_kib && testnet.iterations <= production.iterations,
+        "Testnet config should not be heavier than production"
     );
 }
 
@@ -425,7 +429,7 @@ fn test_pow_test_config_fast_enough_for_tests() {
     let elapsed = start.elapsed();
 
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(5) * SLOW_BUILD,
         "Test PoW should complete in under 5 seconds, took {:?}",
         elapsed
     );

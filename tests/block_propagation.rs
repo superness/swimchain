@@ -187,18 +187,19 @@ fn test_block_builder_accumulation() {
 
     assert_eq!(builder.pending_action_count(), 1);
     assert_eq!(builder.total_pow(), 50);
-    assert!(!builder.should_form_root()); // Below 100s threshold
+    assert!(!builder.is_threshold_met()); // Below 100s threshold
 
     // Add more actions to exceed threshold
     let action2 = Action {
         pow_work: 60,
+        content_hash: Some([0x34u8; 32]), // the same action twice counts once
         ..action.clone()
     };
     builder.add_action(thread_id, space_id, action2, BranchPath::root());
 
     assert_eq!(builder.pending_action_count(), 2);
     assert_eq!(builder.total_pow(), 110);
-    assert!(builder.should_form_root()); // Above 100s threshold
+    assert!(builder.is_threshold_met()); // Above 100s threshold
 }
 
 /// Test that BlockBuilder forms complete block hierarchy
@@ -214,11 +215,11 @@ fn test_block_builder_forms_hierarchy() {
     let thread2_space1 = [0x44u8; 32];
     let thread3_space2 = [0x55u8; 32];
 
-    let action = |pow: u64| Action {
+    let action = |tag: u8, pow: u64| Action {
         action_type: swimchain::blocks::ActionType::Post,
         actor: [0x66u8; 32],
         timestamp: 1700000000,
-        content_hash: Some([0x77u8; 32]),
+        content_hash: Some([tag; 32]),
         parent_id: None,
         pow_nonce: 123,
         pow_work: pow,
@@ -231,16 +232,16 @@ fn test_block_builder_forms_hierarchy() {
         private: false,
     };
 
-    builder.add_action(thread1_space1, space1, action(5), BranchPath::root());
-    builder.add_action(thread2_space1, space1, action(5), BranchPath::root());
-    builder.add_action(thread3_space2, space2, action(10), BranchPath::root());
+    builder.add_action(thread1_space1, space1, action(1, 5), BranchPath::root());
+    builder.add_action(thread2_space1, space1, action(2, 5), BranchPath::root());
+    builder.add_action(thread3_space2, space2, action(3, 10), BranchPath::root());
 
     assert_eq!(builder.total_pow(), 20);
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 
     // Build the root block
     let (root, space_blocks, content_blocks) =
-        builder.build_root_block(1700000000, [0u8; 32], None);
+        builder.build_root_block(1700000000, [0u8; 32], None, None);
 
     assert!(root.height() > 0 || root.prev_root_hash == [0u8; 32]); // Genesis or non-zero height
     assert_eq!(root.total_pow, 20);
@@ -249,7 +250,7 @@ fn test_block_builder_forms_hierarchy() {
 
     // Verify builder is cleared
     assert_eq!(builder.pending_action_count(), 0);
-    assert!(!builder.should_form_root());
+    assert!(!builder.is_threshold_met());
 }
 
 /// Test that blocks can be serialized, stored, and retrieved for sync
@@ -283,7 +284,7 @@ fn test_block_sync_roundtrip() {
     builder.add_action(thread_id, space_id, action, BranchPath::root());
 
     let (root, space_blocks, content_blocks) =
-        builder.build_root_block(1700000000, [0u8; 32], None);
+        builder.build_root_block(1700000000, [0u8; 32], None, None);
 
     // Store all blocks
     for cb in &content_blocks {

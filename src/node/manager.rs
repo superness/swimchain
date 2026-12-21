@@ -1376,8 +1376,11 @@ impl NodeManager {
         // endpoint and browse for other nodes on the local network. Discovered
         // peers are added to the PeerStore so the outbound-dial loop connects to
         // them — zero-config node-to-node on a LAN, no seed required. Disabled
-        // in proxy-only mode (local discovery would leak our real address).
-        if !self.config.proxy_only {
+        // in proxy-only mode (local discovery would leak our real address) and in
+        // regtest (a private network must not find, or be found by, other nodes).
+        if !self.config.proxy_only
+            && self.config.network_mode != crate::network::mode::NetworkMode::Regtest
+        {
             match crate::discovery::MdnsService::start(&self.node_id(), actual_addr.port()) {
                 Ok((mdns, mut discovered_rx)) => {
                     let peer_store = self.peer_store.clone();
@@ -1558,6 +1561,14 @@ impl NodeManager {
             }
         }
 
+        // Close the pooled sockets too. Each peer's read loop holds the router,
+        // and through it every store, until its connection leaves the pool.
+        if let Some(pool) = &self.connection_pool {
+            for peer_id in pool.peer_ids().await {
+                pool.remove(&peer_id).await;
+            }
+        }
+
         // 7. Drop transport to close connections
         self.transport = None;
 
@@ -1571,38 +1582,43 @@ impl NodeManager {
         self.content_retrieval = None;
         self.block_builder = None;
 
+        // Everything else `start()` opens. The fork registry holds the chain
+        // store, and the rest hold sled databases of their own: keeping any of
+        // them past this point keeps its file lock, and the next `start()` in
+        // this process fails with "could not acquire lock".
+        self.fork_registry = None;
+        self.content_store = None;
+        self.blocklist = None;
+        self.dht = None;
+        self.aggregation_cache = None;
+        self.spam_attestation_store = None;
+        self.reputation_store = None;
+        self.membership_store = None;
+        self.prefs_store = None;
+        self.sponsorship_manager = None;
+        self.sponsorship_store = None;
+        self.offer_store = None;
+        self.engagement_graph = None;
+        self.achievement_service = None;
+        self.notification_service = None;
+        self.search_index = None;
+        self.search_progress = None;
+
         // 9. Flush and drop peer store (releases sled lock)
         if let Some(peer_store) = self.peer_store.take() {
             peer_store
                 .flush()
                 .map_err(|e| NodeError::StorageWrite(e.to_string()))?;
-            // Drop the Arc to release the sled database lock
+            // Tasks told to stop above may still hold it for a moment, and the
+            // sled lock is only released with the last reference.
+            wait_for_sole_owner(&peer_store, "PeerStore").await;
             drop(peer_store);
         }
 
         // 10. Flush and drop chain store
         // We need to wait for all Arc references to be released before the sled lock is freed
         if let Some(chain_store) = self.chain_store.take() {
-            // Wait for all other references to be dropped (with timeout)
-            let start = std::time::Instant::now();
-            let timeout = std::time::Duration::from_secs(2);
-            loop {
-                let strong_count = Arc::strong_count(&chain_store);
-                if strong_count == 1 {
-                    // We're the only owner, safe to drop
-                    debug!("ChainStore Arc is unique, dropping");
-                    break;
-                }
-                if start.elapsed() > timeout {
-                    warn!(
-                        "ChainStore still has {} references after {:?}, forcing drop",
-                        strong_count, timeout
-                    );
-                    break;
-                }
-                // Yield to let other tasks finish
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            wait_for_sole_owner(&chain_store, "ChainStore").await;
             drop(chain_store);
         }
 
@@ -1635,11 +1651,7 @@ impl NodeManager {
         }
 
         // Try DNS seeds first (scalable peer discovery)
-        let dns_seeds = if self.config.network_mode == crate::network::mode::NetworkMode::Testnet {
-            crate::discovery::seed_list::default_testnet_dns_seeds()
-        } else {
-            crate::discovery::seed_list::default_mainnet_dns_seeds()
-        };
+        let dns_seeds = dns_seeds_for(self.config.network_mode);
 
         // SWIM-PRIV-2: proxy-only mode must not resolve DNS seeds locally, as
         // that would leak DNS lookups (and thus interest in the network) on
@@ -2734,6 +2746,40 @@ impl Drop for NodeManager {
     }
 }
 
+/// The DNS seeds a node on `mode` starts from. Regtest is private: its nodes
+/// only know the peers they are given.
+fn dns_seeds_for(
+    mode: crate::network::mode::NetworkMode,
+) -> Vec<crate::discovery::seed_list::DnsSeed> {
+    use crate::discovery::seed_list::{default_mainnet_dns_seeds, default_testnet_dns_seeds};
+    use crate::network::mode::NetworkMode;
+    match mode {
+        NetworkMode::Mainnet => default_mainnet_dns_seeds(),
+        NetworkMode::Testnet => default_testnet_dns_seeds(),
+        NetworkMode::Regtest => Vec::new(),
+    }
+}
+
+/// Wait (up to two seconds) until `store` has no other owner, so that dropping
+/// it closes the database and releases its file lock.
+async fn wait_for_sole_owner<T>(store: &Arc<T>, name: &str) {
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(2);
+    while Arc::strong_count(store) > 1 {
+        if start.elapsed() > timeout {
+            warn!(
+                "{} still has {} references after {:?}, forcing drop",
+                name,
+                Arc::strong_count(store),
+                timeout
+            );
+            return;
+        }
+        // Yield to let other tasks finish
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2883,7 +2929,11 @@ mod tests {
     #[test]
     fn test_node_id() {
         let keypair = test_keypair();
-        let expected_id = *keypair.public_key.as_bytes();
+        // SPEC_06: node_id = SHA-256(public_key), not the raw key.
+        let expected_id: [u8; 32] = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(keypair.public_key.as_bytes()).into()
+        };
         let config = NodeConfig::for_test(0);
         let node = NodeManager::new(config, keypair).unwrap();
         assert_eq!(node.node_id(), expected_id);
@@ -2941,6 +2991,14 @@ mod tests {
         assert!(matches!(result.unwrap_err(), NodeError::AlreadyRunning));
 
         node.stop().await.ok();
+    }
+
+    #[test]
+    fn test_regtest_has_no_public_seeds() {
+        use crate::network::mode::NetworkMode;
+        assert!(dns_seeds_for(NetworkMode::Regtest).is_empty());
+        assert!(!dns_seeds_for(NetworkMode::Mainnet).is_empty());
+        assert!(!dns_seeds_for(NetworkMode::Testnet).is_empty());
     }
 
     #[tokio::test]

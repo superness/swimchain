@@ -236,7 +236,8 @@ mod tests {
             },
             signature: crate::types::identity::Signature::from_bytes([0u8; 64]),
             auto_approve,
-            space_scope: None,
+            // The store refuses an auto-approving offer with no scope.
+            space_scope: auto_approve.then_some([5u8; 32]),
         }
     }
 

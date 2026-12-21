@@ -99,6 +99,23 @@ jobs:
         working-directory: ${{ matrix.client }}
         run: npm test
 
+      # The build loads swimchain-js/pkg, the WebAssembly compiled from
+      # swimchain-wasm. It is not in the repo, so make it here (as wasm.yml does).
+      - name: Setup Rust (for the WebAssembly)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+
+      - name: Build the WebAssembly
+        working-directory: swimchain-js
+        run: npm run build:wasm
+
       # chips-client is the one client in this matrix that actually builds in
       # CI (reef-client has no lockfile yet, see the matrix comment above), so
       # it is the one that gets a TRUE post-build size gate instead of the

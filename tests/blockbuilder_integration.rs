@@ -49,13 +49,18 @@ fn test_actions_accumulate_into_content_block() {
     let thread_id = [10u8; 32];
     let space_id = [20u8; 32];
 
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
+    // Each needs its own content: the same action twice counts once
+    for tag in 1..=3u8 {
+        let action = Action {
+            content_hash: Some([tag; 32]),
+            ..action.clone()
+        };
+        builder.add_action(thread_id, space_id, action, BranchPath::root());
+    }
 
     assert_eq!(builder.pending_action_count(), 3);
     assert_eq!(builder.total_pow(), 30); // 3 * 10
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 
     // Build and verify content block
     let content_block = builder.build_content_block(&thread_id, 1000);
@@ -117,7 +122,8 @@ fn test_content_blocks_aggregate_into_space_block() {
     assert_eq!(builder.pending_thread_count(), 2);
 
     // Build root block - should create 2 content blocks and 1 space block
-    let (root, space_blocks, content_blocks) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root, space_blocks, content_blocks) =
+        builder.build_root_block(1000, [0u8; 32], None, None);
 
     assert_eq!(content_blocks.len(), 2);
     assert_eq!(space_blocks.len(), 1);
@@ -155,10 +161,15 @@ fn test_space_blocks_aggregate_into_root_block() {
     let space1 = [21u8; 32];
     let space2 = [22u8; 32];
 
-    builder.add_action([10u8; 32], space1, action.clone(), BranchPath::root());
-    builder.add_action([11u8; 32], space2, action.clone(), BranchPath::root());
+    let other = Action {
+        content_hash: Some([3u8; 32]),
+        ..action.clone()
+    };
+    builder.add_action([10u8; 32], space1, action, BranchPath::root());
+    builder.add_action([11u8; 32], space2, other, BranchPath::root());
 
-    let (root, space_blocks, content_blocks) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root, space_blocks, content_blocks) =
+        builder.build_root_block(1000, [0u8; 32], None, None);
 
     assert_eq!(space_blocks.len(), 2); // Two spaces
     assert_eq!(content_blocks.len(), 2); // One thread per space
@@ -191,19 +202,19 @@ fn test_root_block_chain_continuity() {
 
     // First block
     builder.add_action([10u8; 32], [20u8; 32], action.clone(), BranchPath::root());
-    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None, None);
     assert_eq!(root1.height(), 1);
     assert_eq!(root1.prev_root_hash, [0u8; 32]); // Genesis is [0;32]
 
     // Second block
     builder.add_action([11u8; 32], [20u8; 32], action.clone(), BranchPath::root());
-    let (root2, _, _) = builder.build_root_block(1030, [0u8; 32], None);
+    let (root2, _, _) = builder.build_root_block(1030, [0u8; 32], None, None);
     assert_eq!(root2.height(), 2);
     assert_eq!(root2.prev_root_hash, root1.hash());
 
     // Third block
     builder.add_action([12u8; 32], [20u8; 32], action.clone(), BranchPath::root());
-    let (root3, _, _) = builder.build_root_block(1060, [0u8; 32], None);
+    let (root3, _, _) = builder.build_root_block(1060, [0u8; 32], None, None);
     assert_eq!(root3.height(), 3);
     assert_eq!(root3.prev_root_hash, root2.hash());
 }
@@ -310,7 +321,7 @@ fn test_block_not_formed_below_threshold() {
 
     builder.add_action([10u8; 32], [20u8; 32], action, BranchPath::root());
 
-    assert!(!builder.should_form_root());
+    assert!(!builder.is_threshold_met());
     assert_eq!(builder.total_pow(), 10);
 }
 
@@ -338,7 +349,7 @@ fn test_block_formed_at_threshold() {
 
     builder.add_action([10u8; 32], [20u8; 32], action, BranchPath::root());
 
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 /// Test multiple small actions reach threshold
@@ -368,7 +379,7 @@ fn test_multiple_small_actions_reach_threshold() {
     }
 
     assert_eq!(builder.total_pow(), 30);
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 // ============================================
@@ -446,7 +457,8 @@ fn test_replies_stay_with_parent_thread() {
     assert_eq!(builder.total_pow(), 60);
 
     // Build and verify single content block with all actions
-    let (root, space_blocks, content_blocks) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root, space_blocks, content_blocks) =
+        builder.build_root_block(1000, [0u8; 32], None, None);
 
     assert_eq!(content_blocks.len(), 1);
     let cb = &content_blocks[0];
@@ -502,7 +514,7 @@ fn test_concurrent_builder_access() {
     let mut builder = builder.write().unwrap();
     assert_eq!(builder.pending_action_count(), 10);
     assert_eq!(builder.total_pow(), 100);
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 // ============================================
@@ -621,7 +633,8 @@ fn test_vision_block_hierarchy() {
 
     builder.add_action(thread_id, space_id, action, BranchPath::root());
 
-    let (root, space_blocks, content_blocks) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root, space_blocks, content_blocks) =
+        builder.build_root_block(1000, [0u8; 32], None, None);
 
     // Verify hierarchy
     assert_eq!(content_blocks.len(), 1);
@@ -675,7 +688,8 @@ fn test_vision_pow_aggregation() {
         builder.add_action([i as u8; 32], [20u8; 32], action, BranchPath::root());
     }
 
-    let (root, space_blocks, content_blocks) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root, space_blocks, content_blocks) =
+        builder.build_root_block(1000, [0u8; 32], None, None);
 
     // Each content block has its own PoW
     let total_content_pow: u64 = content_blocks.iter().map(|c| c.total_pow).sum();

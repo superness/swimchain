@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 use swimchain::crypto::action_pow::{compute_pow, ActionType, ForkPoWConfig, PoWChallenge};
 use swimchain::crypto::sha256;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// CPU profile for simulating different device capabilities
 #[derive(Debug, Clone, Copy)]
 pub enum CpuProfile {
@@ -147,30 +151,27 @@ pub fn create_test_challenge(action: ActionType, difficulty: u8) -> PoWChallenge
 mod tests {
     use super::*;
 
-    /// Test that mobile config has correct parameters (p=2 vs p=4)
+    /// Test that mobile config has correct parameters
     #[test]
     fn test_mobile_config_parameters() {
         let mobile = ForkPoWConfig::mobile();
         let desktop = ForkPoWConfig::production();
 
-        // Both use same memory (64 MiB)
         assert_eq!(mobile.memory_kib, 65536);
-        assert_eq!(desktop.memory_kib, 65536);
-
-        // Both use same iterations
         assert_eq!(mobile.iterations, 3);
-        assert_eq!(desktop.iterations, 3);
-
-        // Mobile has reduced parallelism
         assert_eq!(mobile.parallelism, 2);
-        assert_eq!(desktop.parallelism, 4);
+
+        // Lightened by operator decision (2026-07-22).
+        assert_eq!(desktop.memory_kib, 8192);
+        assert_eq!(desktop.iterations, 1);
+        assert_eq!(desktop.parallelism, 2);
     }
 
     /// Test CPU profile enum produces correct configs
     #[test]
     fn test_cpu_profile_configs() {
         let desktop = CpuProfile::Desktop.pow_config();
-        assert_eq!(desktop.parallelism, 4);
+        assert_eq!(desktop.parallelism, 2);
 
         let mobile = CpuProfile::MobileNative.pow_config();
         assert_eq!(mobile.parallelism, 2);
@@ -227,7 +228,7 @@ mod tests {
         // With test config (1 MiB, p=1, t=1), each hash is ~1ms
         // So difficulty 8 (256 expected attempts) should be <10 seconds
         assert!(
-            elapsed < Duration::from_secs(10),
+            elapsed < Duration::from_secs(10) * SLOW_BUILD,
             "Difficulty 8 should complete quickly with test config"
         );
     }

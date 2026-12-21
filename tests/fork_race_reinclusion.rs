@@ -201,7 +201,7 @@ fn fork_race_tie_orphans_are_reincluded_in_next_block() {
     // action. This is the invariant that was violated in the height-365
     // incident (the action waited minutes for a holder to win a block).
     builder.reset_to_chain_tip(1, winner.hash(), winner.cumulative_pow);
-    let (next_root, _, next_contents) = builder.build_root_block(TS + 60, [0xC3; 32], None);
+    let (next_root, _, next_contents) = builder.build_root_block(TS + 60, [0xC3; 32], None, None);
     assert_eq!(next_root.height, 2);
     let next_actions: Vec<&Action> = next_contents.iter().flat_map(|c| &c.actions).collect();
     assert!(

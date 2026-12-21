@@ -240,10 +240,10 @@ mod tests {
         let duration = NetworkProfile::Cellular4G.expected_duration(1_000_000);
         assert!((duration.as_secs_f64() - 0.8).abs() < 0.01);
 
-        // 20 MB @ 256 KB/s (3G) = ~78 seconds
+        // 20 MB @ 256 KB/s (3G) = ~82 seconds
         let headers_20mb = 20 * 1024 * 1024;
         let duration_3g = NetworkProfile::Cellular3G.expected_duration(headers_20mb);
-        assert!((duration_3g.as_secs_f64() - 78.125).abs() < 1.0);
+        assert!((duration_3g.as_secs_f64() - 81.92).abs() < 1.0);
 
         // 20 MB @ 6.25 MB/s (WiFi) = ~3.2 seconds
         let duration_wifi = NetworkProfile::WiFi.expected_duration(headers_20mb);
