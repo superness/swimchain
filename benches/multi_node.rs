@@ -14,6 +14,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use swimchain::crypto::signature::generate_keypair;
+use swimchain::network::NetworkMode;
 use swimchain::node::{NodeConfig, NodeManager};
 
 /// Create a test node with ephemeral port
@@ -22,6 +23,8 @@ fn create_test_node() -> (NodeManager, TempDir) {
     let data_dir = TempDir::new().unwrap();
 
     let config = NodeConfig {
+        // Regtest: never dial the public seeds or announce on the LAN
+        network_mode: NetworkMode::Regtest,
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         data_dir: data_dir.path().to_path_buf(),
         min_peers: 0,
