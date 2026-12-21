@@ -16,6 +16,32 @@ pub struct NodeManager {
 /// Valid network names accepted by the desktop shell.
 pub const VALID_NETWORKS: [&str; 3] = ["mainnet", "testnet", "regtest"];
 
+/// Network a brand-new install starts on.
+pub const DEFAULT_NETWORK: &str = "mainnet";
+
+/// Pick the network to open on: the saved selection if there is a valid one,
+/// otherwise [`DEFAULT_NETWORK`].
+///
+/// One exception keeps existing installs intact. Testnet used to be the
+/// default, and a selection is only saved when the user *switches* networks,
+/// so someone who onboarded on testnet without touching the selector has
+/// nothing saved. If the only identity on disk is a testnet one, stay on
+/// testnet rather than greeting them with an empty mainnet onboarding screen.
+pub fn initial_network(saved: Option<String>, data_dir: &PathBuf) -> String {
+    if let Some(network) = saved.filter(|n| VALID_NETWORKS.contains(&n.as_str())) {
+        return network;
+    }
+    let has_identity = |network: &str| {
+        data_dir_with_suffix_for(data_dir, network)
+            .join("identity.enc")
+            .exists()
+    };
+    if has_identity("testnet") && !has_identity("mainnet") {
+        return "testnet".to_string();
+    }
+    DEFAULT_NETWORK.to_string()
+}
+
 /// Default RPC port per network. Matches the node (src/network/mode.rs):
 /// RPC port = default P2P port + 1 (mainnet 9735+1, testnet 19735+1, regtest 29735+1).
 pub fn default_rpc_port(network: &str) -> u16 {
@@ -366,5 +392,59 @@ impl Drop for NodeManager {
             // Process will be killed on drop due to kill_on_drop(true)
             drop(process);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config dir holding an identity for each of `networks`; returns the
+    /// unsuffixed data dir, as `main` passes it.
+    fn data_dir_with_identities(root: &tempfile::TempDir, networks: &[&str]) -> PathBuf {
+        let base = root.path().join("swimchain");
+        for network in networks {
+            let dir = data_dir_with_suffix_for(&base, network);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("identity.enc"), b"test").unwrap();
+        }
+        base
+    }
+
+    #[test]
+    fn brand_new_install_starts_on_mainnet() {
+        let root = tempfile::tempdir().unwrap();
+        let base = data_dir_with_identities(&root, &[]);
+        assert_eq!(initial_network(None, &base), "mainnet");
+    }
+
+    #[test]
+    fn saved_selection_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let base = data_dir_with_identities(&root, &["mainnet"]);
+        for network in VALID_NETWORKS {
+            assert_eq!(initial_network(Some(network.to_string()), &base), network);
+        }
+    }
+
+    #[test]
+    fn unknown_saved_selection_falls_back_to_mainnet() {
+        let root = tempfile::tempdir().unwrap();
+        let base = data_dir_with_identities(&root, &[]);
+        assert_eq!(initial_network(Some("bogus".to_string()), &base), "mainnet");
+    }
+
+    #[test]
+    fn testnet_only_install_without_saved_selection_stays_on_testnet() {
+        let root = tempfile::tempdir().unwrap();
+        let base = data_dir_with_identities(&root, &["testnet"]);
+        assert_eq!(initial_network(None, &base), "testnet");
+    }
+
+    #[test]
+    fn mainnet_identity_beats_testnet_identity_without_saved_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let base = data_dir_with_identities(&root, &["mainnet", "testnet"]);
+        assert_eq!(initial_network(None, &base), "mainnet");
     }
 }

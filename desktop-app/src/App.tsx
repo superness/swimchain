@@ -74,7 +74,7 @@ function App() {
   const [identity, setIdentity] = useState<IdentityInfo | null>(null);
   const [rpcEndpoint, setRpcEndpoint] = useState<string | null>(null);
   const [rpcAuth, setRpcAuth] = useState<string | null>(null);
-  const [network, setNetwork] = useState<NetworkType>("testnet");
+  const [network, setNetwork] = useState<NetworkType>("mainnet");
 
   // Onboarding form state
   const [displayName, setDisplayName] = useState("");
@@ -183,7 +183,7 @@ function App() {
           setNetwork(net as NetworkType);
         }
       } catch (e) {
-        log("error", "Failed to get network, defaulting to testnet:", e);
+        log("error", "Failed to get network, defaulting to mainnet:", e);
       }
       await checkIdentity();
     };
