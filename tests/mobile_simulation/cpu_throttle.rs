@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 use swimchain::crypto::action_pow::{compute_pow, ActionType, ForkPoWConfig, PoWChallenge};
 use swimchain::crypto::sha256;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// CPU profile for simulating different device capabilities
 #[derive(Debug, Clone, Copy)]
 pub enum CpuProfile {
@@ -224,7 +228,7 @@ mod tests {
         // With test config (1 MiB, p=1, t=1), each hash is ~1ms
         // So difficulty 8 (256 expected attempts) should be <10 seconds
         assert!(
-            elapsed < Duration::from_secs(10),
+            elapsed < Duration::from_secs(10) * SLOW_BUILD,
             "Difficulty 8 should complete quickly with test config"
         );
     }

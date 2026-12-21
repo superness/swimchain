@@ -19,6 +19,10 @@ use swimchain::types::content::SpaceId;
 
 use super::timing::TimingCollector;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// Test: Basic content sync between two nodes
 #[test]
 fn test_flow2_basic_content_sync() {
@@ -87,7 +91,7 @@ fn test_flow2_basic_content_sync() {
     // Timing assertions: Total sync should be <5s for 10 posts
     let total_sync = timing.total("sync_complete").unwrap();
     assert!(
-        total_sync < Duration::from_secs(5),
+        total_sync < Duration::from_secs(5) * SLOW_BUILD,
         "Sync should be <5s, was {:?}",
         total_sync
     );

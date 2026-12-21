@@ -20,6 +20,10 @@ use swimchain::types::content::SpaceId;
 
 use super::timing::TimingCollector;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 // ============================================================================
 // Chain Growth Simulation Tests
 // ============================================================================
@@ -502,12 +506,12 @@ fn test_engagement_graph_scale_simulation() {
 
     // Performance assertions
     assert!(
-        timing.total("insert").unwrap() < Duration::from_secs(10),
+        timing.total("insert").unwrap() < Duration::from_secs(10) * SLOW_BUILD,
         "Should insert {} engagements in <10s",
         NUM_USERS * ENGAGEMENTS_PER_USER
     );
     assert!(
-        timing.total("queries").unwrap() < Duration::from_millis(100),
+        timing.total("queries").unwrap() < Duration::from_millis(100) * SLOW_BUILD,
         "Queries should complete in <100ms"
     );
 }
@@ -623,7 +627,7 @@ fn test_content_lifecycle_full() {
     );
 
     // Assertions
-    assert!(timing.total("content_retrieve").unwrap() < Duration::from_millis(100));
+    assert!(timing.total("content_retrieve").unwrap() < Duration::from_millis(100) * SLOW_BUILD);
     assert_eq!(index_count, actions.len());
 }
 

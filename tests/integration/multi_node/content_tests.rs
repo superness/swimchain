@@ -11,6 +11,10 @@ use std::time::Duration;
 use super::harness::MultiNodeTestHarness;
 use super::helpers::{create_test_chain, store_chain, PropagationTimer};
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u128 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// Test ChainStore block storage and retrieval
 #[tokio::test(flavor = "multi_thread")]
 async fn test_chain_store_basic_operations() {
@@ -99,7 +103,7 @@ async fn test_block_storage_performance() {
 
     // Should be reasonably fast
     assert!(
-        elapsed < 5000,
+        elapsed < 5000 * SLOW_BUILD,
         "Storing 100 blocks should take less than 5s (took {}ms)",
         elapsed
     );

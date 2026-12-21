@@ -10,6 +10,10 @@ use std::time::Duration;
 
 use super::harness::MultiNodeTestHarness;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u64 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// Test that three nodes can start and run
 #[tokio::test(flavor = "multi_thread")]
 async fn test_three_nodes_start_and_run() {
@@ -153,7 +157,7 @@ async fn test_three_node_connection_performance() {
 
     // Should complete quickly (under 1 second for 3 connections)
     assert!(
-        mesh_time.as_secs() < 5,
+        mesh_time.as_secs() < 5 * SLOW_BUILD,
         "Mesh setup should complete in under 5s (took {:?})",
         mesh_time
     );

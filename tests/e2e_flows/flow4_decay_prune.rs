@@ -23,6 +23,10 @@ use swimchain::types::identity::{IdentityId, Signature};
 
 use super::timing::TimingCollector;
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// Create a test content item with specified age and engagement
 fn make_test_content(
     id: [u8; 32],
@@ -328,7 +332,7 @@ fn test_flow4_decay_calculation_performance() {
 
     // Performance assertion: <100ms for 100 items
     assert!(
-        elapsed < Duration::from_millis(100),
+        elapsed < Duration::from_millis(100) * SLOW_BUILD,
         "100 decay calculations should be <100ms, was {:?}",
         elapsed
     );

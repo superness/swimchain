@@ -11,6 +11,10 @@ use std::time::Duration;
 use super::harness::MultiNodeTestHarness;
 use super::helpers::{create_test_chain, store_chain, PropagationTimer};
 
+/// Room for wall-clock limits: unoptimized builds on a busy CI machine are far
+/// slower than what the limits are meant to guard.
+const SLOW_BUILD: u128 = if cfg!(debug_assertions) { 10 } else { 1 };
+
 /// Test that syncer is properly initialized
 #[tokio::test(flavor = "multi_thread")]
 async fn test_syncer_initialization() {
@@ -85,7 +89,7 @@ async fn test_harness_creation_overhead() {
 
     // Should be reasonably fast
     assert!(
-        total_time < 10000,
+        total_time < 10000 * SLOW_BUILD,
         "5-node harness should complete in < 10s"
     );
 }
