@@ -402,15 +402,15 @@ fn test_pow_difficulty_levels() {
 // =============================================================================
 
 #[test]
-fn test_pow_testnet_config_faster() {
-    // Testnet config should allow faster PoW for testing
+fn test_pow_testnet_config_not_heavier() {
+    // Mainnet matches testnet by operator decision (2026-07-22), so testnet is
+    // no longer strictly faster; it must never be the heavier of the two.
     let testnet = ForkPoWConfig::testnet();
     let production = ForkPoWConfig::production();
 
-    // Testnet should have less memory or iterations
     assert!(
-        testnet.memory_kib < production.memory_kib || testnet.iterations < production.iterations,
-        "Testnet config should be faster than production"
+        testnet.memory_kib <= production.memory_kib && testnet.iterations <= production.iterations,
+        "Testnet config should not be heavier than production"
     );
 }
 

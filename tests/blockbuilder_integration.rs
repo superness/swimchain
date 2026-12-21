@@ -49,13 +49,18 @@ fn test_actions_accumulate_into_content_block() {
     let thread_id = [10u8; 32];
     let space_id = [20u8; 32];
 
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
-    builder.add_action(thread_id, space_id, action.clone(), BranchPath::root());
+    // Each needs its own content: the same action twice counts once
+    for tag in 1..=3u8 {
+        let action = Action {
+            content_hash: Some([tag; 32]),
+            ..action.clone()
+        };
+        builder.add_action(thread_id, space_id, action, BranchPath::root());
+    }
 
     assert_eq!(builder.pending_action_count(), 3);
     assert_eq!(builder.total_pow(), 30); // 3 * 10
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 
     // Build and verify content block
     let content_block = builder.build_content_block(&thread_id, 1000);
@@ -156,8 +161,12 @@ fn test_space_blocks_aggregate_into_root_block() {
     let space1 = [21u8; 32];
     let space2 = [22u8; 32];
 
-    builder.add_action([10u8; 32], space1, action.clone(), BranchPath::root());
-    builder.add_action([11u8; 32], space2, action.clone(), BranchPath::root());
+    let other = Action {
+        content_hash: Some([3u8; 32]),
+        ..action.clone()
+    };
+    builder.add_action([10u8; 32], space1, action, BranchPath::root());
+    builder.add_action([11u8; 32], space2, other, BranchPath::root());
 
     let (root, space_blocks, content_blocks) =
         builder.build_root_block(1000, [0u8; 32], None, None);
@@ -312,7 +321,7 @@ fn test_block_not_formed_below_threshold() {
 
     builder.add_action([10u8; 32], [20u8; 32], action, BranchPath::root());
 
-    assert!(!builder.should_form_root());
+    assert!(!builder.is_threshold_met());
     assert_eq!(builder.total_pow(), 10);
 }
 
@@ -340,7 +349,7 @@ fn test_block_formed_at_threshold() {
 
     builder.add_action([10u8; 32], [20u8; 32], action, BranchPath::root());
 
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 /// Test multiple small actions reach threshold
@@ -370,7 +379,7 @@ fn test_multiple_small_actions_reach_threshold() {
     }
 
     assert_eq!(builder.total_pow(), 30);
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 // ============================================
@@ -505,7 +514,7 @@ fn test_concurrent_builder_access() {
     let mut builder = builder.write().unwrap();
     assert_eq!(builder.pending_action_count(), 10);
     assert_eq!(builder.total_pow(), 100);
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 // ============================================

@@ -8,7 +8,9 @@
 
 use std::time::Duration;
 
-use swimchain::sponsorship::genesis_list::is_in_hardcoded_genesis_list;
+use swimchain::sponsorship::genesis_list::{
+    get_hardcoded_genesis_list, is_in_hardcoded_genesis_list,
+};
 use swimchain::sponsorship::types::{SponsorshipStatus, StoredSponsorship};
 use swimchain::types::identity::PublicKey;
 
@@ -34,13 +36,8 @@ async fn test_genesis_identity_registration() {
         .sponsorship_store()
         .expect("Sponsorship store should be available");
 
-    // The genesis pubkey from genesis_list.rs
-    let genesis_bytes: [u8; 32] = [
-        0x10, 0x3d, 0xb5, 0x7f, 0xda, 0xe9, 0x5d, 0x3e, 0x3a, 0x8b, 0xcc, 0x40, 0xd9, 0xc7, 0x8d,
-        0xc6, 0x35, 0xe0, 0x39, 0x43, 0xe6, 0x63, 0x5f, 0xb8, 0x33, 0x9c, 0x03, 0xc3, 0xaa, 0x77,
-        0x94, 0xd5,
-    ];
-    let genesis_pubkey = PublicKey::from_bytes(genesis_bytes);
+    // A founding identity of the active network
+    let (genesis_pubkey, _) = get_hardcoded_genesis_list()[0].clone();
 
     // Verify it's in the hardcoded list
     assert!(is_in_hardcoded_genesis_list(&genesis_pubkey));

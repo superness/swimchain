@@ -145,9 +145,14 @@ impl RootBlock {
     /// fixed timestamp makes the block (and thus its hash) identical for everyone.
     #[must_use]
     pub fn canonical_genesis() -> Self {
+        Self::canonical_genesis_for(crate::network::NetworkContext::mode())
+    }
+
+    /// The canonical genesis of one named network.
+    fn canonical_genesis_for(mode: crate::network::NetworkMode) -> Self {
         // Fixed genesis timestamps (UNIX seconds), one per network. Changing a
         // value forks that network's genesis, so these are permanent.
-        let ts = match crate::network::NetworkContext::mode() {
+        let ts = match mode {
             crate::network::NetworkMode::Mainnet => 1_752_710_400, // 2025-07-17 00:00:00 UTC
             crate::network::NetworkMode::Testnet => 1_000_000,
             crate::network::NetworkMode::Regtest => 1_000_000,
@@ -440,14 +445,15 @@ mod tests {
     // ancestor and height-1 forks can't diverge from no-shared-genesis (B3).
     #[test]
     fn test_canonical_genesis_deterministic() {
-        let a = RootBlock::canonical_genesis();
-        let b = RootBlock::canonical_genesis();
+        // Name the network: the active one is process-wide, and other tests
+        // running at the same time switch it.
+        let a = RootBlock::canonical_genesis_for(crate::network::NetworkMode::Mainnet);
+        let b = RootBlock::canonical_genesis_for(crate::network::NetworkMode::Mainnet);
         assert_eq!(a.hash(), b.hash(), "canonical genesis must be reproducible");
         assert!(a.is_genesis());
         assert_eq!(a.height, 0);
         assert!(a.verify_genesis().is_ok());
-        // The active network in unit tests is Mainnet (default) → the fixed
-        // mainnet genesis timestamp. Guard it so an accidental change to the
+        // Guard the fixed mainnet timestamp so an accidental change to the
         // constant (which would fork the network) fails loudly.
         assert_eq!(a.timestamp, 1_752_710_400);
     }

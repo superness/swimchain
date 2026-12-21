@@ -60,6 +60,8 @@ fn build_block(
     // from_space_blocks derives cumulative_pow from the space blocks; force
     // the fork weight the test wants.
     root.cumulative_pow = pow;
+    // Fork choice sums each block's own work, and a Sponsor action carries none.
+    root.total_pow = pow;
 
     (root, space, content)
 }

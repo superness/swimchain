@@ -37,6 +37,8 @@ pub struct PowResult<T> {
 pub struct CommandHandler {
     identity: Option<PortableIdentity>,
     pow_config: ForkPoWConfig,
+    /// Upper limit on difficulty. Only the test configuration sets one.
+    max_difficulty: Option<u8>,
 }
 
 impl Default for CommandHandler {
@@ -52,16 +54,25 @@ impl CommandHandler {
         Self {
             identity: None,
             pow_config: ForkPoWConfig::default(),
+            max_difficulty: None,
         }
     }
 
     /// Create a command handler with test configuration for faster PoW
+    ///
+    /// Memory alone is not enough: at full difficulty a post still takes about
+    /// a million hashes, so the difficulty is capped as well.
     #[must_use]
     pub fn with_test_config() -> Self {
         Self {
             identity: None,
             pow_config: ForkPoWConfig::test(),
+            max_difficulty: Some(4),
         }
+    }
+
+    fn effective_difficulty(&self, base: u8) -> u8 {
+        self.max_difficulty.map_or(base, |max| base.min(max))
     }
 
     /// Set the identity for signing operations
@@ -119,7 +130,7 @@ impl CommandHandler {
             content_hash,
             author_id: author_bytes,
             timestamp,
-            difficulty: difficulty::POST,
+            difficulty: self.effective_difficulty(difficulty::POST),
             nonce_space: rand::random(),
         };
 
@@ -139,7 +150,7 @@ impl CommandHandler {
         Ok(PowResult {
             result: content_id,
             nonce: solution.nonce,
-            difficulty: difficulty::POST,
+            difficulty: self.effective_difficulty(difficulty::POST),
             elapsed_ms,
         })
     }
@@ -180,7 +191,7 @@ impl CommandHandler {
             content_hash,
             author_id: author_bytes,
             timestamp,
-            difficulty: difficulty::REPLY,
+            difficulty: self.effective_difficulty(difficulty::REPLY),
             nonce_space: rand::random(),
         };
 
@@ -200,7 +211,7 @@ impl CommandHandler {
         Ok(PowResult {
             result: content_id,
             nonce: solution.nonce,
-            difficulty: difficulty::REPLY,
+            difficulty: self.effective_difficulty(difficulty::REPLY),
             elapsed_ms,
         })
     }
@@ -465,7 +476,7 @@ mod tests {
         // With test config, this should complete quickly
         assert!(result.is_ok());
         let pow_result = result.unwrap();
-        assert_eq!(pow_result.difficulty, difficulty::POST);
+        assert_eq!(pow_result.difficulty, 4);
         assert!(pow_result.elapsed_ms < 60_000); // Should complete in under 1 minute
     }
 
@@ -479,7 +490,7 @@ mod tests {
 
         assert!(result.is_ok());
         let pow_result = result.unwrap();
-        assert_eq!(pow_result.difficulty, difficulty::REPLY);
+        assert_eq!(pow_result.difficulty, 4);
     }
 
     #[test]
@@ -494,6 +505,19 @@ mod tests {
 
         // Different content should produce different content IDs
         assert_ne!(result1.result, result2.result);
+    }
+
+    #[test]
+    fn test_only_the_test_config_caps_difficulty() {
+        let real = CommandHandler::new();
+        assert_eq!(
+            real.effective_difficulty(difficulty::POST),
+            difficulty::POST
+        );
+        assert_eq!(
+            real.effective_difficulty(difficulty::REPLY),
+            difficulty::REPLY
+        );
     }
 
     #[test]

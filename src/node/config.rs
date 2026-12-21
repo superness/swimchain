@@ -426,6 +426,8 @@ impl NodeConfig {
             network_mode: NetworkMode::Regtest, // Test mode for bypassing level checks
             listen_addr: format!("127.0.0.1:{}", port).parse().unwrap(),
             data_dir: std::env::temp_dir().join(unique_name),
+            // Any free port: tests run in parallel, and a fixed one collides.
+            rpc_port: Some(0),
             min_peers: 0,
             target_peers: 1,
             ..Self::default()
@@ -971,8 +973,10 @@ mod tests {
             BehavioralBranchingMode::LogOnly
         );
 
-        // Explicit log-only override applies on mainnet too.
+        // Log-only applies on mainnet too, once full formation is disabled:
+        // full wins whenever both are on.
         let forced_log_only = NodeConfig {
+            behavioral_branching: Some(false),
             behavioral_branching_log_only: Some(true),
             ..NodeConfig::with_network_defaults(NetworkMode::Mainnet)
         };

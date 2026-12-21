@@ -288,7 +288,8 @@ fn placeholder_registration_never_clobbers_real_space_name() {
     let dir = tempdir().unwrap();
     let store = ChainStore::open(dir.path()).unwrap();
 
-    let space_id = [7u8; 16];
+    let mut space_id = [7u8; 16];
+    space_id[0] = 0x01; // class byte: a social space
     let real = SpaceInfo {
         space_id,
         name: "Minecraft".to_string(),

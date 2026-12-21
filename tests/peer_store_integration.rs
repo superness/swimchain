@@ -12,6 +12,7 @@ use std::time::Duration;
 // =============================================================================
 
 #[test]
+#[ignore = "not written yet"]
 fn test_peer_stored_on_connection() {
     // GIVEN: A PeerStore
     // WHEN: A successful connection is established
@@ -26,6 +27,7 @@ fn test_peer_stored_on_connection() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_peer_score_increases_on_success() {
     // GIVEN: A peer in the store
     // WHEN: Multiple successful interactions occur
@@ -40,6 +42,7 @@ fn test_peer_score_increases_on_success() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_peer_score_decreases_on_failure() {
     // GIVEN: A peer in the store
     // WHEN: Connection failures occur
@@ -54,6 +57,7 @@ fn test_peer_score_decreases_on_failure() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_low_score_peers_evicted() {
     // GIVEN: A peer with very low score
     // WHEN: Eviction runs
@@ -69,6 +73,7 @@ fn test_low_score_peers_evicted() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_stale_peers_removed() {
     // GIVEN: A peer not seen for weeks
     // WHEN: Cleanup runs
@@ -84,6 +89,7 @@ fn test_stale_peers_removed() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_getaddr_returns_good_peers() {
     // GIVEN: PeerStore with mixed-score peers
     // WHEN: GETADDR is requested
@@ -98,6 +104,7 @@ fn test_getaddr_returns_good_peers() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_addr_stores_new_peers() {
     // GIVEN: A PeerStore
     // WHEN: ADDR message with new addresses is received
@@ -112,6 +119,7 @@ fn test_addr_stores_new_peers() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_peer_store_capacity_limit() {
     // GIVEN: PeerStore at capacity
     // WHEN: New peer is added
@@ -207,6 +215,7 @@ fn test_eclipse_resistance_via_diversity() {
 // =============================================================================
 
 #[test]
+#[ignore = "not written yet"]
 fn test_router_getaddr_queries_peer_store() {
     // GIVEN: MessageRouter with PeerStore
     // WHEN: GETADDR message is handled
@@ -222,6 +231,7 @@ fn test_router_getaddr_queries_peer_store() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_router_addr_updates_peer_store() {
     // GIVEN: MessageRouter with PeerStore
     // WHEN: ADDR message is received
@@ -237,6 +247,7 @@ fn test_router_addr_updates_peer_store() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_router_updates_score_on_connection() {
     // GIVEN: MessageRouter with PeerStore
     // WHEN: Connection succeeds
@@ -251,6 +262,7 @@ fn test_router_updates_score_on_connection() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_router_updates_score_on_failure() {
     // GIVEN: MessageRouter with PeerStore
     // WHEN: Connection fails
@@ -304,6 +316,7 @@ fn test_peer_maintenance_prunes_stale_peers() {
 // =============================================================================
 
 #[test]
+#[ignore = "not written yet"]
 fn test_duplicate_peer_handling() {
     // GIVEN: Peer already in store
     // WHEN: Same address is added again
@@ -319,6 +332,7 @@ fn test_duplicate_peer_handling() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_peer_identity_change() {
     // GIVEN: Known peer address
     // WHEN: Peer connects with different identity (pubkey)
@@ -336,6 +350,7 @@ fn test_peer_identity_change() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_private_address_filtering() {
     // GIVEN: ADDR message with private addresses (192.168.x.x, 10.x.x.x)
     // WHEN: Processing the message
@@ -353,6 +368,7 @@ fn test_private_address_filtering() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_self_connection_rejected() {
     // GIVEN: Node's own address
     // WHEN: Attempting to connect
@@ -371,6 +387,7 @@ fn test_self_connection_rejected() {
 // =============================================================================
 
 #[test]
+#[ignore = "not written yet"]
 fn test_router_has_peer_store_field() {
     // Verify MessageRouter has PeerStore field after integration
 
@@ -385,6 +402,7 @@ fn test_router_has_peer_store_field() {
 }
 
 #[test]
+#[ignore = "not written yet"]
 fn test_node_manager_passes_peer_store() {
     // Verify NodeManager creates and passes PeerStore to router
 

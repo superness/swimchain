@@ -11,9 +11,9 @@ use tempfile::tempdir;
 #[cfg(feature = "cli-testing")]
 use std::fs;
 
-/// Get a command builder for the cs binary
+/// Get a command builder for the sw binary
 fn cs() -> Command {
-    Command::cargo_bin("cs").expect("cs binary not found")
+    Command::cargo_bin("sw").expect("sw binary not found")
 }
 
 /// Create a temporary data directory and return the path
@@ -340,7 +340,7 @@ fn test_version_display() {
     cs().arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::contains("cs"));
+        .stdout(predicate::str::contains("sw"));
 }
 
 // ============================================================================
@@ -370,7 +370,7 @@ fn test_completions_bash() {
         .assert()
         .success()
         .stdout(predicate::str::contains("complete"))
-        .stdout(predicate::str::contains("_cs"));
+        .stdout(predicate::str::contains("_sw"));
 }
 
 // ============================================================================
@@ -382,7 +382,7 @@ fn test_completions_zsh() {
     cs().args(&["completions", "generate", "zsh"])
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("#compdef cs"));
+        .stdout(predicate::str::starts_with("#compdef sw"));
 }
 
 // ============================================================================
@@ -394,7 +394,7 @@ fn test_completions_fish() {
     cs().args(&["completions", "generate", "fish"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("complete -c cs"));
+        .stdout(predicate::str::contains("complete -c sw"));
 }
 
 // ============================================================================

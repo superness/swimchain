@@ -96,9 +96,12 @@ fn test_flow3_store_and_reassemble() {
 
     // Timing check: chunking + reassembly for 3MB should be fast
     let total = timing.total("store_chunked").unwrap() + timing.total("reassemble").unwrap();
+    // (hashing is many times slower in an unoptimized build)
+    let limit = Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
     assert!(
-        total < Duration::from_millis(500),
-        "Store + reassemble should be <500ms for 3MB, was {:?}",
+        total < limit,
+        "Store + reassemble should be <{:?} for 3MB, was {:?}",
+        limit,
         total
     );
 

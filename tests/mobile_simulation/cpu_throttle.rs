@@ -147,30 +147,27 @@ pub fn create_test_challenge(action: ActionType, difficulty: u8) -> PoWChallenge
 mod tests {
     use super::*;
 
-    /// Test that mobile config has correct parameters (p=2 vs p=4)
+    /// Test that mobile config has correct parameters
     #[test]
     fn test_mobile_config_parameters() {
         let mobile = ForkPoWConfig::mobile();
         let desktop = ForkPoWConfig::production();
 
-        // Both use same memory (64 MiB)
         assert_eq!(mobile.memory_kib, 65536);
-        assert_eq!(desktop.memory_kib, 65536);
-
-        // Both use same iterations
         assert_eq!(mobile.iterations, 3);
-        assert_eq!(desktop.iterations, 3);
-
-        // Mobile has reduced parallelism
         assert_eq!(mobile.parallelism, 2);
-        assert_eq!(desktop.parallelism, 4);
+
+        // Lightened by operator decision (2026-07-22).
+        assert_eq!(desktop.memory_kib, 8192);
+        assert_eq!(desktop.iterations, 1);
+        assert_eq!(desktop.parallelism, 2);
     }
 
     /// Test CPU profile enum produces correct configs
     #[test]
     fn test_cpu_profile_configs() {
         let desktop = CpuProfile::Desktop.pow_config();
-        assert_eq!(desktop.parallelism, 4);
+        assert_eq!(desktop.parallelism, 2);
 
         let mobile = CpuProfile::MobileNative.pow_config();
         assert_eq!(mobile.parallelism, 2);

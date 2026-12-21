@@ -337,10 +337,11 @@ fn test_probationary_sponsorship_reduces_consequence() {
 
     store.put(&make_genesis(genesis)).unwrap();
     store
-        .put(&make_sponsored(sponsor, genesis, 1, true))
-        .unwrap(); // Probationary!
+        .put(&make_sponsored(sponsor, genesis, 1, false))
+        .unwrap();
+    // SPEC_11 §3.8: it is the sponsee's probation that lightens the sponsor's share.
     store
-        .put(&make_sponsored(offender, sponsor, 2, false))
+        .put(&make_sponsored(offender, sponsor, 2, true))
         .unwrap();
 
     let result = on_misbehavior(

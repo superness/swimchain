@@ -6,6 +6,7 @@
 //! - Space blocks roll up into root blocks (~30s target)
 
 use swimchain::blocks::*;
+use swimchain::crypto::signature::{generate_keypair, sign};
 
 // ============================================================================
 // Test Helpers
@@ -34,6 +35,17 @@ fn make_action(action_type: ActionType, pow_work: u64, timestamp: u64) -> Action
     }
 }
 
+/// Sign over the current preimage: content_hash || timestamp_LE || private.
+fn signed(mut action: Action) -> Action {
+    let keypair = generate_keypair();
+    let mut msg = action.content_hash.unwrap().to_vec();
+    msg.extend_from_slice(&action.timestamp.to_le_bytes());
+    msg.push(u8::from(action.private));
+    action.actor = keypair.public_key.0;
+    action.signature = sign(&keypair.private_key, &msg).0;
+    action
+}
+
 // ============================================================================
 // Action Tests
 // ============================================================================
@@ -44,7 +56,7 @@ fn test_action_serialization_roundtrip() {
     let serialized = action.serialize();
 
     assert_eq!(serialized.len(), ACTION_SERIALIZED_SIZE);
-    assert_eq!(serialized.len(), 217);
+    assert_eq!(serialized.len(), 466);
 
     let deserialized = Action::deserialize(&serialized).unwrap();
     assert_eq!(action, deserialized);
@@ -186,7 +198,7 @@ fn test_root_block_formation_threshold() {
         make_action(ActionType::Post, 29, 1000),
         BranchPath::root(),
     );
-    assert!(!builder.should_form_root());
+    assert!(!builder.is_threshold_met());
 
     // Add 5s more (total 34s) - should form
     builder.add_action(
@@ -195,7 +207,7 @@ fn test_root_block_formation_threshold() {
         make_action(ActionType::Engage, 5, 1001),
         BranchPath::root(),
     );
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
 }
 
 // ============================================================================
@@ -367,9 +379,9 @@ fn test_merkle_determinism() {
 #[test]
 fn test_three_level_chain_building() {
     // 1. Create actions
-    let action1 = make_action(ActionType::Post, 30, 1000);
-    let action2 = make_action(ActionType::Reply, 10, 1001);
-    let action3 = make_action(ActionType::Engage, 20, 1002);
+    let action1 = signed(make_action(ActionType::Post, 30, 1000));
+    let action2 = signed(make_action(ActionType::Reply, 10, 1001));
+    let action3 = signed(make_action(ActionType::Engage, 20, 1002));
 
     // 2. Build content block
     let content_block = ContentBlock::new(
@@ -438,7 +450,7 @@ fn test_block_builder_full_workflow() {
     );
 
     // Should be ready to form (15 + 10 + 20 = 45s)
-    assert!(builder.should_form_root());
+    assert!(builder.is_threshold_met());
     assert_eq!(builder.total_pow(), 45);
     assert_eq!(builder.pending_thread_count(), 2);
     assert_eq!(builder.pending_action_count(), 3);

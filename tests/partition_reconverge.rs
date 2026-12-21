@@ -11,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use swimchain::blocks::{
     Action, ActionType, BlockBuilder, BranchPath, ContentBlock, RootBlock, SpaceBlock,
 };
+use swimchain::crypto::signature::{generate_keypair, sign};
 use swimchain::network::messages::BlockDataPayload;
 use swimchain::node::metrics::NodeMetrics;
 use swimchain::node::MessageRouter;
@@ -38,6 +39,17 @@ fn post(actor: u8, content: u8) -> Action {
         replaces_pending: None,
         private: false,
     }
+}
+
+/// Sign over the current preimage: content_hash || timestamp_LE || private.
+fn signed(mut action: Action) -> Action {
+    let keypair = generate_keypair();
+    let mut msg = action.content_hash.unwrap().to_vec();
+    msg.extend_from_slice(&action.timestamp.to_le_bytes());
+    msg.push(u8::from(action.private));
+    action.actor = keypair.public_key.0;
+    action.signature = sign(&keypair.private_key, &msg).0;
+    action
 }
 
 /// Build a full block (content + space + root) at `height` on `prev` with an
@@ -98,12 +110,12 @@ async fn heavier_tip_wins_and_loser_actions_reanchor() {
     let fork_id = [0u8; 32];
 
     // ---- common prefix: heights 0 and 1 ----
-    let (g, g_bytes) = build_block([0u8; 32], 0, 100, vec![post(0x01, 0x10)]);
+    let (g, g_bytes) = build_block([0u8; 32], 0, 100, vec![signed(post(0x01, 0x10))]);
     router
         .route(&peer, MSG_BLOCK_DATA, &fork_id, &g_bytes)
         .await
         .unwrap();
-    let (h1, h1_bytes) = build_block(g.hash(), 1, 200, vec![post(0x01, 0x11)]);
+    let (h1, h1_bytes) = build_block(g.hash(), 1, 200, vec![signed(post(0x01, 0x11))]);
     router
         .route(&peer, MSG_BLOCK_DATA, &fork_id, &h1_bytes)
         .await
@@ -115,7 +127,7 @@ async fn heavier_tip_wins_and_loser_actions_reanchor() {
     );
 
     // ---- light tip at height 2 (partition A) ----
-    let light_actions = vec![post(0xA1, 0xA1), post(0xA2, 0xA2)];
+    let light_actions = vec![signed(post(0xA1, 0xA1)), signed(post(0xA2, 0xA2))];
     let (light, light_bytes) = build_block(h1.hash(), 2, 300, light_actions.clone());
     router
         .route(&peer, MSG_BLOCK_DATA, &fork_id, &light_bytes)
@@ -129,7 +141,11 @@ async fn heavier_tip_wins_and_loser_actions_reanchor() {
 
     // ---- heavier competitor at height 2 (partition B bridges in) ----
     // Disjoint actions so the loser's set isn't re-finalized by storing the winner.
-    let heavy_actions = vec![post(0xB1, 0xB1), post(0xB2, 0xB2), post(0xB3, 0xB3)];
+    let heavy_actions = vec![
+        signed(post(0xB1, 0xB1)),
+        signed(post(0xB2, 0xB2)),
+        signed(post(0xB3, 0xB3)),
+    ];
     let (heavy, heavy_bytes) = build_block(h1.hash(), 2, 500, heavy_actions.clone());
     router
         .route(&peer, MSG_BLOCK_DATA, &fork_id, &heavy_bytes)
