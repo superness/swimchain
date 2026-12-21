@@ -111,7 +111,7 @@ fn test_sponsor_action_in_block_builder() {
     // Form the block hierarchy
     let block_creator = [0u8; 32];
     let (root_block, space_blocks, content_blocks) =
-        builder.build_root_block(1000, block_creator, None);
+        builder.build_root_block(1000, block_creator, None, None);
 
     // The root should contain a space block, which contains a content block with the action
     assert!(!root_block.space_block_hashes.is_empty());

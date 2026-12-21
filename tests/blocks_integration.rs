@@ -444,7 +444,7 @@ fn test_block_builder_full_workflow() {
     assert_eq!(builder.pending_action_count(), 3);
 
     // Build the blocks
-    let (root, spaces, contents) = builder.build_root_block(1010, [0u8; 32], None);
+    let (root, spaces, contents) = builder.build_root_block(1010, [0u8; 32], None, None);
 
     // Verify structure
     assert_eq!(root.height(), 1);
@@ -478,7 +478,7 @@ fn test_chain_continuity_via_builder() {
         make_action(ActionType::Post, 30, 1000),
         BranchPath::root(),
     );
-    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None, None);
 
     // Second block
     builder.add_action(
@@ -487,7 +487,7 @@ fn test_chain_continuity_via_builder() {
         make_action(ActionType::Post, 30, 1030),
         BranchPath::root(),
     );
-    let (root2, _, _) = builder.build_root_block(1030, [0u8; 32], None);
+    let (root2, _, _) = builder.build_root_block(1030, [0u8; 32], None, None);
 
     // Verify chain continuity
     assert_eq!(root2.prev_root_hash, root1.hash());

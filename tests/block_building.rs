@@ -146,7 +146,7 @@ fn test_root_block_formation() {
 
     assert!(builder.is_threshold_met());
 
-    let (root, spaces, contents) = builder.build_root_block(1002, [0u8; 32], None);
+    let (root, spaces, contents) = builder.build_root_block(1002, [0u8; 32], None, None);
 
     assert_eq!(root.height, 1);
     assert_eq!(root.total_pow, 30);
@@ -169,7 +169,7 @@ fn test_block_chain_continuity() {
         make_test_action([1u8; 32], 30, 1000),
         BranchPath::root(),
     );
-    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None);
+    let (root1, _, _) = builder.build_root_block(1000, [0u8; 32], None, None);
 
     // Second block
     builder.add_action(
@@ -178,7 +178,7 @@ fn test_block_chain_continuity() {
         make_test_action([2u8; 32], 35, 2000),
         BranchPath::root(),
     );
-    let (root2, _, _) = builder.build_root_block(2000, [0u8; 32], None);
+    let (root2, _, _) = builder.build_root_block(2000, [0u8; 32], None, None);
 
     // Third block
     builder.add_action(
@@ -187,7 +187,7 @@ fn test_block_chain_continuity() {
         make_test_action([3u8; 32], 40, 3000),
         BranchPath::root(),
     );
-    let (root3, _, _) = builder.build_root_block(3000, [0u8; 32], None);
+    let (root3, _, _) = builder.build_root_block(3000, [0u8; 32], None, None);
 
     // Verify chain continuity
     assert_eq!(root2.prev_root_hash, root1.hash());
@@ -232,7 +232,7 @@ fn test_content_block_per_thread() {
         BranchPath::root(),
     );
 
-    let (root, spaces, contents) = builder.build_root_block(1004, [0u8; 32], None);
+    let (root, spaces, contents) = builder.build_root_block(1004, [0u8; 32], None, None);
 
     assert_eq!(spaces.len(), 1); // All in same space
     assert_eq!(contents.len(), 3); // 3 threads = 3 content blocks
@@ -271,7 +271,7 @@ fn test_space_block_aggregates_content_blocks() {
         BranchPath::root(),
     );
 
-    let (_root, spaces, contents) = builder.build_root_block(1003, [0u8; 32], None);
+    let (_root, spaces, contents) = builder.build_root_block(1003, [0u8; 32], None, None);
 
     assert_eq!(spaces.len(), 2);
     assert_eq!(contents.len(), 3);

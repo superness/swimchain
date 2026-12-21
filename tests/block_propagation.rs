@@ -240,7 +240,7 @@ fn test_block_builder_forms_hierarchy() {
 
     // Build the root block
     let (root, space_blocks, content_blocks) =
-        builder.build_root_block(1700000000, [0u8; 32], None);
+        builder.build_root_block(1700000000, [0u8; 32], None, None);
 
     assert!(root.height() > 0 || root.prev_root_hash == [0u8; 32]); // Genesis or non-zero height
     assert_eq!(root.total_pow, 20);
@@ -283,7 +283,7 @@ fn test_block_sync_roundtrip() {
     builder.add_action(thread_id, space_id, action, BranchPath::root());
 
     let (root, space_blocks, content_blocks) =
-        builder.build_root_block(1700000000, [0u8; 32], None);
+        builder.build_root_block(1700000000, [0u8; 32], None, None);
 
     // Store all blocks
     for cb in &content_blocks {
