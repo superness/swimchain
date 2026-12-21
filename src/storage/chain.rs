@@ -940,11 +940,52 @@ impl ChainStore {
             let Ok(Some(weight)) = self.chain_weight(&block) else {
                 continue;
             };
-            if weight > our_weight && best.as_ref().is_none_or(|(w, _)| weight > *w) {
+            // A branch from another first block is never ours to adopt. Skip it
+            // here too, so that it cannot hide an honest branch behind it.
+            if weight > our_weight
+                && best.as_ref().is_none_or(|(w, _)| weight > *w)
+                && self.shares_our_history(&block)
+            {
                 best = Some((weight, block));
             }
         }
         best.map(|(_, block)| block)
+    }
+
+    /// Whether `block` claims to start a chain (height 0, or no parent) without
+    /// being the first block of ours.
+    ///
+    /// Always false for a store with no height-0 block (a fresh store, or a
+    /// chain older than the genesis anchor): there is nothing to compare with.
+    /// A read error counts as foreign, so a failing disk cannot open the door.
+    #[must_use]
+    pub fn is_foreign_first_block(&self, block: &RootBlock) -> bool {
+        if block.height != 0 && block.prev_root_hash != [0u8; 32] {
+            return false;
+        }
+        match self.get_root_hash_at_height(0) {
+            Ok(Some(ours)) => ours != block.hash(),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Whether `block`'s stored ancestry leads back into our canonical chain
+    /// (or, in a store with no height-0 block, to any first block).
+    fn shares_our_history(&self, block: &RootBlock) -> bool {
+        let mut cursor = block.clone();
+        loop {
+            if self.get_root_hash_at_height(cursor.height).ok().flatten() == Some(cursor.hash()) {
+                return true;
+            }
+            if cursor.prev_root_hash == [0u8; 32] {
+                return !self.is_foreign_first_block(&cursor);
+            }
+            match self.get_root_block(&cursor.prev_root_hash) {
+                Ok(Some(parent)) => cursor = parent,
+                _ => return false,
+            }
+        }
     }
 
     /// Generate a Bitcoin-style locator for the current chain.
@@ -2452,10 +2493,21 @@ impl ChainStore {
 
             new_chain.push((height, hash));
 
-            // Reached the new chain's genesis without meeting our canonical
-            // chain — the whole chain is its own ancestry (shared genesis on an
-            // isolated network), so treat genesis as the ancestor and stop.
+            // Reached the new chain's first block without meeting our canonical
+            // chain. If we have a first block of our own, this is another
+            // history, not a fork of ours, whatever it weighs: on 2026-12-21 a
+            // node lost 5,281 mainnet blocks to a 40-block chain that got this
+            // far. Only a store that has no height-0 block yet may take it.
             if cursor.prev_root_hash == [0u8; 32] {
+                if self.is_foreign_first_block(&cursor) {
+                    log::warn!(
+                        "[CHAIN] Refusing chain with tip {} (height {}): its first block {} is not ours",
+                        hex::encode(&new_tip.hash()[..8]),
+                        new_tip.height,
+                        hex::encode(&hash[..8])
+                    );
+                    return Ok(None);
+                }
                 break;
             }
 

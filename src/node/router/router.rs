@@ -2098,6 +2098,10 @@ impl MessageRouter {
             return Err(RouteError::InvalidData("block hash mismatch".to_string()));
         }
 
+        if refuse_foreign_first_block(chain_store, &root_block, peer_id) {
+            return Err(RouteError::InvalidData("foreign first block".to_string()));
+        }
+
         // ============================================================
         // EARLY VALIDATION: Check block validity BEFORE storing content
         // This prevents spam from invalid blocks storing content anyway
@@ -3480,6 +3484,10 @@ impl MessageRouter {
             let block_height = root_block.height();
             let computed_hash = root_block.hash();
             let our_height = chain_store.get_latest_height().ok().flatten().unwrap_or(0);
+
+            if refuse_foreign_first_block(chain_store, &root_block, peer_id) {
+                continue;
+            }
 
             // Set when the incoming block's hash matches a header our chain
             // already accepted (content backfill). Hash equality IS the
@@ -9062,6 +9070,26 @@ pub fn same_height_verdict(
     } else {
         SameHeightVerdict::Tie
     }
+}
+
+/// Every network has exactly one first block. A different one starts a different
+/// history, so it must not even be stored: stored, it completes the ancestry of
+/// a foreign branch, and fork choice then judges that branch by weight alone.
+fn refuse_foreign_first_block(
+    chain_store: &crate::storage::chain::ChainStore,
+    incoming: &crate::blocks::RootBlock,
+    peer_id: &[u8; 32],
+) -> bool {
+    let foreign = chain_store.is_foreign_first_block(incoming);
+    if foreign {
+        warn!(
+            "[BLOCK] REJECTED: block {} at height {} from peer {} starts a different chain",
+            hex::encode(&incoming.hash()[..8]),
+            incoming.height,
+            hex::encode(&peer_id[..8])
+        );
+    }
+    foreign
 }
 
 /// What to do with a block from a BLOCKS response that sits more than one
