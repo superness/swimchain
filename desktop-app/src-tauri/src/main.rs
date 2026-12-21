@@ -3,6 +3,7 @@
 
 mod app_manifest;
 mod nav;
+mod node_log;
 mod node_manager;
 mod proc;
 mod registry;

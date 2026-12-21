@@ -627,6 +627,13 @@ impl ContentRetrievalManager {
             .unwrap_or_default()
     }
 
+    /// Forget that `peer` has this content: it just asked us for it.
+    pub fn forget_peer(&self, hash: &ContentBlobHash, peer: &PeerId) {
+        if let Ok(mut avail) = self.availability.write() {
+            avail.remove_peer(hash, peer);
+        }
+    }
+
     /// Get any single peer that has content (for relay purposes)
     pub fn get_any_peer_with_content(&self, hash: &[u8; 32]) -> Option<PeerId> {
         let content_hash = ContentBlobHash::from_bytes(*hash);
