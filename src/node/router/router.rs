@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 
@@ -147,6 +147,20 @@ struct OrphanBlock {
 /// handle), so it hands the endpoint off over this channel to a task that can.
 pub type HolePunchRequest = (std::net::SocketAddr, [u8; 32]);
 
+/// One GET passed on to another peer.
+struct GetRelay {
+    started: Instant,
+    /// The peer we asked.
+    asked: [u8; 32],
+    /// The peers waiting for its answer.
+    waiting: Vec<[u8; 32]>,
+}
+
+/// How long an unanswered relayed GET blocks another one for the same content.
+const GET_RELAY_TTL: Duration = Duration::from_secs(30);
+/// How many peers may wait for one relayed GET.
+const GET_RELAY_MAX_WAITING: usize = 64;
+
 pub struct MessageRouter {
     /// Node metrics for recording routing statistics
     metrics: Arc<NodeMetrics>,
@@ -161,6 +175,10 @@ pub struct MessageRouter {
     /// Pending WHO_HAS relay requests: content_hash -> (timestamp, Vec<requester_peer_id>)
     /// When we receive I_HAVE for content we relayed WHO_HAS for, we forward I_HAVE to these peers
     pending_who_has_relay: RwLock<HashMap<[u8; 32], (Instant, Vec<[u8; 32]>)>>,
+
+    /// GETs we passed on for content we do not hold: content_hash -> relay.
+    /// One relay per content at a time.
+    pending_get_relay: RwLock<HashMap<[u8; 32], GetRelay>>,
 
     /// Orphan blocks waiting for their parent block to arrive
     /// Key: prev_root_hash that is missing, Value: list of orphan blocks waiting for it
@@ -277,6 +295,7 @@ impl MessageRouter {
             pending_pings: RwLock::new(HashMap::new()),
             seen_dm_requests: RwLock::new(std::collections::HashSet::new()),
             pending_who_has_relay: RwLock::new(HashMap::new()),
+            pending_get_relay: RwLock::new(HashMap::new()),
             orphan_blocks: RwLock::new(HashMap::new()),
             content_retrieval: None,
             data_dir: None,
@@ -326,6 +345,7 @@ impl MessageRouter {
             pending_pings: RwLock::new(HashMap::new()),
             seen_dm_requests: RwLock::new(std::collections::HashSet::new()),
             pending_who_has_relay: RwLock::new(HashMap::new()),
+            pending_get_relay: RwLock::new(HashMap::new()),
             orphan_blocks: RwLock::new(HashMap::new()),
             content_retrieval,
             data_dir,
@@ -1086,6 +1106,35 @@ impl MessageRouter {
         Ok(None)
     }
 
+    /// Whether a GET for this content is already with another peer. If so,
+    /// `requester` is added to those who will get the answer.
+    fn join_get_relay(&self, hash: &[u8; 32], requester: &[u8; 32]) -> bool {
+        let Ok(mut relays) = self.pending_get_relay.write() else {
+            return false;
+        };
+        relays.retain(|_, r| r.started.elapsed() < GET_RELAY_TTL);
+        let Some(relay) = relays.get_mut(hash) else {
+            return false;
+        };
+        if !relay.waiting.contains(requester) && relay.waiting.len() < GET_RELAY_MAX_WAITING {
+            relay.waiting.push(*requester);
+        }
+        true
+    }
+
+    fn start_get_relay(&self, hash: [u8; 32], asked: [u8; 32], requester: [u8; 32]) {
+        if let Ok(mut relays) = self.pending_get_relay.write() {
+            relays.insert(
+                hash,
+                GetRelay {
+                    started: Instant::now(),
+                    asked,
+                    waiting: vec![requester],
+                },
+            );
+        }
+    }
+
     /// Handle GET message - respond with DATA_CONTENT if we have it
     ///
     /// Payload format: hash[32]
@@ -1110,7 +1159,7 @@ impl MessageRouter {
         hash_bytes.copy_from_slice(&payload[..32]);
         let get_payload = GetPayload::new(hash_bytes);
 
-        info!(
+        debug!(
             "[CONTENT-SYNC] Received GET from {} for {}",
             hex::encode(&peer_id[..8]),
             hex::encode(&hash_bytes[..8])
@@ -1158,58 +1207,49 @@ impl MessageRouter {
                 let hex_hash = hex::encode(&hash_bytes[..8]);
                 let hex_peer = hex::encode(&peer_id[..8]);
 
-                // Check if we know any peers that have this content and try to relay GET
-                // This includes both the original provider AND relay peers who told us about it
-                let known_peers =
-                    content_mgr.get_peers_with_content(&ContentBlobHash::from_bytes(hash_bytes));
+                // Ask a peer that may have it, and pass its answer on.
+                //
+                // Never the peer that asked: it would not ask if it had the
+                // content. Two nodes that had once pointed each other at the
+                // same content sent one GET back and forth for ever, thousands
+                // of times a second (2026-12-21). And not a second time while a
+                // relay for this content is under way, which ends longer rings.
+                let content_hash = ContentBlobHash::from_bytes(hash_bytes);
+                content_mgr.forget_peer(&content_hash, peer_id);
+                let known_peers = content_mgr.get_peers_with_content(&content_hash);
 
-                if !known_peers.is_empty() {
-                    info!(
-                        "[CONTENT-SYNC] Content {} not found locally, but know {} peers with it - trying relay from {}",
-                        hex_hash, known_peers.len(), hex_peer
-                    );
-
-                    // Try to relay GET to any known peer that we're connected to
-                    if let Some(pool) = &self.connection_pool {
-                        let get_envelope =
-                            crate::types::network::MessageEnvelope::new_fork_agnostic(
-                                crate::types::network::MessageType::Get,
-                                hash_bytes.to_vec(),
-                            );
-
-                        for known_peer in &known_peers {
-                            let hex_known = hex::encode(&known_peer[..8]);
-                            if pool.send_to(known_peer, &get_envelope).await.is_ok() {
-                                // Record in pending relay cache so when we receive DATA, we forward to original requester
-                                if let Ok(mut cache) = self.pending_who_has_relay.write() {
-                                    cache.insert(
-                                        hash_bytes,
-                                        (std::time::Instant::now(), vec![*peer_id]),
-                                    );
-                                }
-
-                                info!(
-                                    "[CONTENT-SYNC] Relayed GET for {} to peer {}, will forward DATA to {}",
-                                    hex_hash, hex_known, hex_peer
-                                );
-                                // Return None - we'll send the response when we get DATA back
-                                return Ok(None);
-                            } else {
-                                info!(
-                                    "[CONTENT-SYNC] Cannot relay GET to {} for {} - not connected",
-                                    hex_known, hex_hash
-                                );
-                            }
-                        }
-
-                        info!(
-                            "[CONTENT-SYNC] Failed to relay GET for {} - not connected to any of {} known peers",
-                            hex_hash, known_peers.len()
+                if let (false, Some(pool)) = (known_peers.is_empty(), &self.connection_pool) {
+                    if self.join_get_relay(&hash_bytes, peer_id) {
+                        debug!(
+                            "[CONTENT-SYNC] GET for {} from {} joins the relay already under way",
+                            hex_hash, hex_peer
                         );
+                        return Ok(None);
+                    }
+                    let get_envelope = crate::types::network::MessageEnvelope::new_fork_agnostic(
+                        crate::types::network::MessageType::Get,
+                        hash_bytes.to_vec(),
+                    );
+                    for known_peer in &known_peers {
+                        // Recorded before sending: the answer may be quick.
+                        self.start_get_relay(hash_bytes, *known_peer, *peer_id);
+                        if pool.send_to(known_peer, &get_envelope).await.is_ok() {
+                            debug!(
+                                "[CONTENT-SYNC] Relayed GET for {} to peer {}, will forward DATA to {}",
+                                hex_hash,
+                                hex::encode(&known_peer[..8]),
+                                hex_peer
+                            );
+                            // No answer now: it follows when we get DATA or NOTFOUND.
+                            return Ok(None);
+                        }
+                    }
+                    if let Ok(mut relays) = self.pending_get_relay.write() {
+                        relays.remove(&hash_bytes);
                     }
                 }
 
-                info!(
+                debug!(
                     "[CONTENT-SYNC] Content NOT FOUND for {} requested by {}",
                     hex_hash, hex_peer
                 );
@@ -1430,7 +1470,20 @@ impl MessageRouter {
                     .ok()
                     .and_then(|mut cache| cache.remove(&hash_bytes));
 
-                if let Some((_, peers)) = waiting_peers {
+                let mut peers = waiting_peers.map(|(_, peers)| peers).unwrap_or_default();
+                if let Some(relay) = self
+                    .pending_get_relay
+                    .write()
+                    .ok()
+                    .and_then(|mut relays| relays.remove(&hash_bytes))
+                {
+                    peers.extend(relay.waiting);
+                }
+                peers.sort_unstable();
+                peers.dedup();
+                peers.retain(|p| p != peer_id);
+
+                if !peers.is_empty() {
                     if let Some(pool) = &self.connection_pool {
                         // Forward the DATA_CONTENT to each waiting peer
                         for waiting_peer in &peers {
@@ -1508,6 +1561,25 @@ impl MessageRouter {
 
             // Remove peer from availability for this hash
             let _ = content_mgr.on_not_found(&hash, *peer_id);
+
+            // If we had passed a GET on to this peer, pass its answer back.
+            let relay = self.pending_get_relay.write().ok().and_then(|mut relays| {
+                match relays.get(&hash_bytes) {
+                    Some(r) if r.asked == *peer_id => relays.remove(&hash_bytes),
+                    _ => None,
+                }
+            });
+            if let (Some(relay), Some(pool)) = (relay, &self.connection_pool) {
+                let mut answer = 1u16.to_le_bytes().to_vec();
+                answer.extend_from_slice(&payload[offset..offset + 33]);
+                let envelope = crate::types::network::MessageEnvelope::new_fork_agnostic(
+                    crate::types::network::MessageType::NotFoundContent,
+                    answer,
+                );
+                for waiting_peer in relay.waiting.iter().filter(|p| *p != peer_id) {
+                    let _ = pool.send_to(waiting_peer, &envelope).await;
+                }
+            }
         }
 
         // No response needed
@@ -9485,6 +9557,7 @@ impl MessageRouterBuilder {
             pending_pings: RwLock::new(HashMap::new()),
             seen_dm_requests: RwLock::new(std::collections::HashSet::new()),
             pending_who_has_relay: RwLock::new(HashMap::new()),
+            pending_get_relay: RwLock::new(HashMap::new()),
             orphan_blocks: RwLock::new(HashMap::new()),
             content_retrieval: self.content_retrieval,
             data_dir: self.data_dir,
@@ -9528,6 +9601,7 @@ impl MessageRouterBuilder {
             pending_pings: RwLock::new(HashMap::new()),
             seen_dm_requests: RwLock::new(std::collections::HashSet::new()),
             pending_who_has_relay: RwLock::new(HashMap::new()),
+            pending_get_relay: RwLock::new(HashMap::new()),
             orphan_blocks: RwLock::new(HashMap::new()),
             content_retrieval: self.content_retrieval,
             data_dir: self.data_dir,

@@ -42,6 +42,17 @@ pub fn initial_network(saved: Option<String>, data_dir: &PathBuf) -> String {
     DEFAULT_NETWORK.to_string()
 }
 
+/// Write every line the node prints to its log file.
+async fn copy_to_log(
+    output: impl tokio::io::AsyncRead + Unpin,
+    log: std::sync::Arc<crate::node_log::NodeLog>,
+) {
+    let mut lines = BufReader::new(output).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        log.write(&line);
+    }
+}
+
 /// Default RPC port per network. Matches the node (src/network/mode.rs):
 /// RPC port = default P2P port + 1 (mainnet 9735+1, testnet 19735+1, regtest 29735+1).
 pub fn default_rpc_port(network: &str) -> u16 {
@@ -219,52 +230,14 @@ impl NodeManager {
         // Write node logs to file
         let log_file_path = self.log_file_path();
 
-        // Capture stdout for logging
+        // The node logs to stderr; its stdout goes to the same file. One writer
+        // for both, so that the size limit holds.
+        let log = std::sync::Arc::new(crate::node_log::NodeLog::open(log_file_path));
         if let Some(stdout) = child.stdout.take() {
-            let log_path = log_file_path.clone();
-            tokio::spawn(async move {
-                use std::io::Write;
-                let mut file = match std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log_path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("Failed to open node log file: {}", e);
-                        return;
-                    }
-                };
-                let reader = BufReader::new(stdout);
-                let mut lines = reader.lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-                    let _ = writeln!(file, "[{} NODE] {}", timestamp, line);
-                }
-            });
+            tokio::spawn(copy_to_log(stdout, log.clone()));
         }
-
-        // Capture stderr for error logging
         if let Some(stderr) = child.stderr.take() {
-            let log_path = log_file_path.clone();
-            tokio::spawn(async move {
-                use std::io::Write;
-                let mut file = match std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log_path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("Failed to open node log file for stderr: {}", e);
-                        return;
-                    }
-                };
-                let reader = BufReader::new(stderr);
-                let mut lines = reader.lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-                    let _ = writeln!(file, "[{} NODE ERROR] {}", timestamp, line);
-                }
-            });
+            tokio::spawn(copy_to_log(stderr, log));
         }
 
         // Wait a moment for the node to start
