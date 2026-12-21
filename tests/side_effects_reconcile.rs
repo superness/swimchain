@@ -19,7 +19,7 @@ fn temp_chain_store() -> (TempDir, ChainStore) {
 }
 
 /// Full root -> space -> content hierarchy around one Sponsor action.
-/// `pow` controls cumulative_pow so tests can build competing forks.
+/// `pow` is the block's work, so tests can build competing forks.
 fn build_block(
     seed: u8,
     height: u64,
@@ -30,11 +30,15 @@ fn build_block(
     let sponsee = [seed.wrapping_add(1); 32];
     let action = Action::new_sponsor(sponsor, sponsee, 1_700_000_000 + u64::from(seed), [4u8; 64]);
 
+    // A Sponsor action carries no work, so a second action carries the block's.
+    let mut work = Action::new_sponsor(sponsor, sponsor, 1_700_000_000, [4u8; 64]);
+    work.pow_work = pow;
+
     let space_id = [0u8; 32];
     let content = ContentBlock::new(
         action.hash(),
         space_id,
-        vec![action],
+        vec![action, work],
         None,
         1_700_000_000,
         BranchPath::root(),
@@ -57,11 +61,7 @@ fn build_block(
         height,
         [0u8; 32],
     );
-    // from_space_blocks derives cumulative_pow from the space blocks; force
-    // the fork weight the test wants.
     root.cumulative_pow = pow;
-    // Fork choice sums each block's own work, and a Sponsor action carries none.
-    root.total_pow = pow;
 
     (root, space, content)
 }
@@ -145,19 +145,23 @@ fn test_find_unapplied_heights() {
 fn test_reorg_unmarks_displaced_block_actions() {
     let (_dir, store) = temp_chain_store();
 
-    // Chain A: canonical block at height 0, actions finalized, side effects applied.
-    let (root_a, space_a, content_a) = build_block(0x30, 0, [0u8; 32], 5);
+    // Both chains share their first block: another first block is no fork.
+    let (first, space, content) = build_block(0x2E, 0, [0u8; 32], 1);
+    store_full(&store, &first, &space, &content);
+
+    // Chain A: canonical block at height 1, actions finalized, side effects applied.
+    let (root_a, space_a, content_a) = build_block(0x30, 1, first.hash(), 5);
     store_full(&store, &root_a, &space_a, &content_a);
     store
-        .mark_content_block_actions_finalized(&content_a, 0)
+        .mark_content_block_actions_finalized(&content_a, 1)
         .unwrap();
-    store.set_side_effects_state(&root_a.hash(), 0, 2).unwrap();
+    store.set_side_effects_state(&root_a.hash(), 1, 2).unwrap();
 
     let action_a_hash = BlockBuilder::action_hash(&content_a.actions[0]);
-    assert_eq!(store.is_action_finalized(&action_a_hash).unwrap(), Some(0));
+    assert_eq!(store.is_action_finalized(&action_a_hash).unwrap(), Some(1));
 
-    // Competing heavier block B displaces A at height 0.
-    let (root_b, space_b, content_b) = build_block(0x40, 0, [0u8; 32], 50);
+    // Competing heavier block B displaces A at height 1.
+    let (root_b, space_b, content_b) = build_block(0x40, 1, first.hash(), 50);
     store.put_space_block(&space_b).unwrap();
     store.put_content_block(&content_b).unwrap();
     let (_, is_new_tip) = store.put_root_block_with_fork_resolution(&root_b).unwrap();
@@ -174,7 +178,9 @@ fn test_reorg_unmarks_displaced_block_actions() {
 fn test_reorg_unmark_preserves_marks_at_other_heights() {
     let (_dir, store) = temp_chain_store();
 
-    let (root_a, space_a, content_a) = build_block(0x50, 0, [0u8; 32], 5);
+    let (first, space, content) = build_block(0x4E, 0, [0u8; 32], 1);
+    store_full(&store, &first, &space, &content);
+    let (root_a, space_a, content_a) = build_block(0x50, 1, first.hash(), 5);
     store_full(&store, &root_a, &space_a, &content_a);
 
     // The same action is (also) finalized at height 9 — e.g. the new chain
@@ -183,12 +189,16 @@ fn test_reorg_unmark_preserves_marks_at_other_heights() {
     store.mark_action_finalized(&action_hash, 9).unwrap();
 
     // Displace A.
-    let (root_b, space_b, content_b) = build_block(0x60, 0, [0u8; 32], 50);
+    let (root_b, space_b, content_b) = build_block(0x60, 1, first.hash(), 50);
     store.put_space_block(&space_b).unwrap();
     store.put_content_block(&content_b).unwrap();
-    store.put_root_block_with_fork_resolution(&root_b).unwrap();
+    let (_, is_new_tip) = store.put_root_block_with_fork_resolution(&root_b).unwrap();
+    assert!(
+        is_new_tip,
+        "A must be displaced for this test to mean anything"
+    );
 
-    // Mark at height 9 (not A's height 0) survives.
+    // Mark at height 9 (not A's height 1) survives.
     assert_eq!(store.is_action_finalized(&action_hash).unwrap(), Some(9));
 }
 

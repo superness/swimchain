@@ -466,6 +466,22 @@ impl BackgroundTaskRunner {
                             }
                         }
 
+                        // A branch that claims more work than ours is adopted only
+                        // with the bodies that back the claim. One that reached us
+                        // as headers has none, and nobody sends them unasked.
+                        for hash in store.unproven_fork_blocks(8) {
+                            let envelope =
+                                crate::types::network::MessageEnvelope::new_fork_agnostic(
+                                    crate::types::network::MessageType::GetBlock,
+                                    crate::network::messages::GetBlockPayload::new(hash)
+                                        .to_bytes()
+                                        .to_vec(),
+                                );
+                            for peer_id in peer_ids.iter().take(2) {
+                                let _ = connection_pool.send_to(peer_id, &envelope).await;
+                            }
+                        }
+
                         // ASK THE QUESTION. Adoption otherwise only ever ran at
                         // the moment a block was written — and a branch
                         // assembles bottom-up, so the final write is a low

@@ -62,30 +62,20 @@ fn build_block(
     actions: Vec<Action>,
 ) -> (RootBlock, Vec<u8>) {
     let ts = 1_700_000_000 + height;
-    let total_pow = if height == 0 { cumulative_pow } else { 100 };
+    // Real sums and merkle roots: a block whose header claims more work than its
+    // actions carry is refused.
     let cb = ContentBlock::new(THREAD_ID, SPACE_ID, actions, None, ts, BranchPath::root()).unwrap();
-    let sb = SpaceBlock {
-        space_id: SPACE_ID,
-        merkle_root: [0u8; 32],
-        content_block_hashes: vec![cb.hash()],
-        content_block_count: 1,
-        prev_space_hash: None,
-        timestamp: ts,
-        total_pow,
-    };
-    let root = RootBlock {
-        version: 1,
-        prev_root_hash: prev,
-        timestamp: ts,
-        merkle_root: [0u8; 32],
-        space_block_hashes: vec![sb.hash()],
-        space_block_count: 1,
-        total_pow,
-        cumulative_pow,
-        difficulty_target: 30,
+    let sb = SpaceBlock::from_content_blocks(SPACE_ID, std::slice::from_ref(&cb), None, ts);
+    let mut root = RootBlock::from_space_blocks(
+        std::slice::from_ref(&sb),
+        prev,
+        0,
+        ts,
+        30,
         height,
-        block_creator: [0u8; 32],
-    };
+        [0u8; 32],
+    );
+    root.cumulative_pow = cumulative_pow;
     let mut payload = BlockDataPayload::new(root.hash());
     payload.root_block = bincode::serialize(&root).unwrap();
     payload.space_blocks.push(bincode::serialize(&sb).unwrap());

@@ -1448,7 +1448,7 @@ impl RpcMethods {
             Some(cs) => (
                 cs.fork_branch_count(),
                 cs.fork_ancestry_gaps(64).len() as u64,
-                cs.heaviest_adoptable_fork_tip().map(|b| b.height),
+                cs.heaviest_claimed_fork_tip().map(|b| b.height),
                 cs.has_competing_branch_above_tip(),
             ),
             None => (0, 0, None, false),

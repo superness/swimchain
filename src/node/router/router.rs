@@ -2101,6 +2101,21 @@ impl MessageRouter {
         if refuse_foreign_first_block(chain_store, &root_block, peer_id) {
             return Err(RouteError::InvalidData("foreign first block".to_string()));
         }
+        let spaces: Vec<crate::blocks::SpaceBlock> = block_data
+            .space_blocks
+            .iter()
+            .filter_map(|b| bincode::deserialize(b).ok())
+            .collect();
+        let contents: Vec<crate::blocks::ContentBlock> = block_data
+            .content_blocks
+            .iter()
+            .filter_map(|b| bincode::deserialize(b).ok())
+            .collect();
+        if refuse_false_work(chain_store, &root_block, &spaces, &contents, peer_id) {
+            return Err(RouteError::InvalidData(
+                "claimed work does not match the block's bodies".to_string(),
+            ));
+        }
 
         // ============================================================
         // EARLY VALIDATION: Check block validity BEFORE storing content
@@ -2215,8 +2230,10 @@ impl MessageRouter {
 
                 // A same-height win is not a chain-weight win for blocks below
                 // the tip — see deep_fork_blocked (2026-07-14 chain poisoning).
-                let incoming_wins =
-                    incoming_wins && !deep_fork_blocked(chain_store, &root_block, block_height);
+                // And a heavier claim wins only with the bodies that back it.
+                let incoming_wins = incoming_wins
+                    && !deep_fork_blocked(chain_store, &root_block, block_height)
+                    && !heavier_only_by_claim(chain_store, &root_block);
 
                 if incoming_wins {
                     // Rollback existing block and get orphaned actions
@@ -2482,7 +2499,8 @@ impl MessageRouter {
                     chain_store.chain_weight(&current_tip),
                 ),
                 (Ok(Some(incoming_weight)), Ok(Some(tip_weight))) if incoming_weight > tip_weight
-            );
+            ) && (root_block.prev_root_hash == current_tip.hash()
+                || !heavier_only_by_claim(chain_store, &root_block));
             if incoming_heavier {
                 info!(
                     "[REORG] Incoming block {} is heavier than tip {} (real chain weight), unmarking orphaned actions",
@@ -3162,6 +3180,22 @@ impl MessageRouter {
             }
         }
 
+        let spaces: Vec<crate::blocks::SpaceBlock> = block_data
+            .space_blocks
+            .iter()
+            .filter_map(|b| bincode::deserialize(b).ok())
+            .collect();
+        let contents: Vec<crate::blocks::ContentBlock> = block_data
+            .content_blocks
+            .iter()
+            .filter_map(|b| bincode::deserialize(b).ok())
+            .collect();
+        if refuse_false_work(chain_store, &root_block, &spaces, &contents, peer_id) {
+            return Err(RouteError::InvalidData(
+                "claimed work does not match the block's bodies".to_string(),
+            ));
+        }
+
         // Collect content hashes for blob fetching
         let mut all_content_hashes: Vec<[u8; 32]> = Vec::new();
 
@@ -3488,6 +3522,10 @@ impl MessageRouter {
             if refuse_foreign_first_block(chain_store, &root_block, peer_id) {
                 continue;
             }
+            let (spaces, contents) = parse_batch_bodies(&data[offset..]);
+            if refuse_false_work(chain_store, &root_block, &spaces, &contents, peer_id) {
+                continue;
+            }
 
             // Set when the incoming block's hash matches a header our chain
             // already accepted (content backfill). Hash equality IS the
@@ -3589,8 +3627,10 @@ impl MessageRouter {
 
                     // A same-height win is not a chain-weight win for blocks
                     // below the tip — see deep_fork_blocked.
-                    let incoming_wins =
-                        incoming_wins && !deep_fork_blocked(chain_store, &root_block, block_height);
+                    // And a heavier claim wins only with the bodies that back it.
+                    let incoming_wins = incoming_wins
+                        && !deep_fork_blocked(chain_store, &root_block, block_height)
+                        && !heavier_only_by_claim(chain_store, &root_block);
 
                     if incoming_wins {
                         // Rollback existing block and get orphaned actions
@@ -9090,6 +9130,107 @@ fn refuse_foreign_first_block(
         );
     }
     foreign
+}
+
+/// Refuse a block whose bodies contradict the work its header claims, and keep
+/// the bodies of a block that competes with our chain.
+///
+/// A losing block used to be stored as a bare header, so nothing could ever
+/// check what it claimed; the sync timer then adopted it by that claim alone.
+/// A block whose bodies did not all come is neither refused nor believed: it is
+/// stored, and fork choice waits for the bodies.
+fn refuse_false_work(
+    chain_store: &ChainStore,
+    incoming: &crate::blocks::RootBlock,
+    spaces: &[crate::blocks::SpaceBlock],
+    contents: &[crate::blocks::ContentBlock],
+    peer_id: &[u8; 32],
+) -> bool {
+    use crate::storage::chain::{work_evidence, WorkEvidence};
+
+    let hash = incoming.hash();
+    if chain_store
+        .get_root_hash_at_height(incoming.height)
+        .ok()
+        .flatten()
+        == Some(hash)
+    {
+        return false; // already ours: this is a backfill of its bodies
+    }
+    match work_evidence(incoming, spaces, contents) {
+        WorkEvidence::False => {
+            warn!(
+                "[BLOCK] REJECTED: block {} at height {} from peer {} claims work ({}) that its bodies do not add up to",
+                hex::encode(&hash[..8]),
+                incoming.height,
+                hex::encode(&peer_id[..8]),
+                incoming.total_pow
+            );
+            true
+        }
+        WorkEvidence::Missing => false,
+        WorkEvidence::Proven => {
+            let parent = incoming.prev_root_hash;
+            let competes = chain_store.get_best_tip().ok().flatten() != Some(parent)
+                && chain_store.get_root_block(&parent).ok().flatten().is_some();
+            if competes {
+                if let Err(e) = chain_store.put_fork_bodies(spaces, contents) {
+                    warn!("[FORK] Failed to keep the bodies of a fork block: {}", e);
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Whether `incoming` outweighs our tip on paper while we lack the bodies that
+/// would back the claim.
+fn heavier_only_by_claim(chain_store: &ChainStore, incoming: &crate::blocks::RootBlock) -> bool {
+    use crate::storage::chain::WorkEvidence;
+
+    chain_store
+        .is_heavier_than_best_tip(incoming)
+        .unwrap_or(true)
+        && !matches!(chain_store.branch_work(incoming), Ok(WorkEvidence::Proven))
+}
+
+/// The bodies of one BLOCKS entry, given the bytes after its root block:
+/// `space_count(4) + [space_len(4) + space + content_count(4) + [content_len(4)
+/// + content]...]...`. Stops at the first thing that does not fit.
+fn parse_batch_bodies(
+    mut data: &[u8],
+) -> (
+    Vec<crate::blocks::SpaceBlock>,
+    Vec<crate::blocks::ContentBlock>,
+) {
+    fn count(data: &mut &[u8]) -> Option<usize> {
+        let (head, rest) = data.split_first_chunk::<4>()?;
+        *data = rest;
+        Some(u32::from_le_bytes(*head) as usize)
+    }
+    fn body<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let len = count(data)?;
+        let whole: &'a [u8] = data;
+        if len > whole.len() {
+            return None;
+        }
+        let (head, rest) = whole.split_at(len);
+        *data = rest;
+        Some(head)
+    }
+    let mut spaces = Vec::new();
+    let mut contents = Vec::new();
+    let mut read = || -> Option<()> {
+        for _ in 0..count(&mut data)? {
+            spaces.extend(bincode::deserialize(body(&mut data)?).ok());
+            for _ in 0..count(&mut data)? {
+                contents.extend(bincode::deserialize(body(&mut data)?).ok());
+            }
+        }
+        Some(())
+    };
+    let _ = read();
+    (spaces, contents)
 }
 
 /// What to do with a block from a BLOCKS response that sits more than one

@@ -68,6 +68,25 @@ impl Block {
     }
 }
 
+/// A header with nothing behind it, claiming `work`.
+fn bare(height: u64, prev: [u8; 32], work: u64) -> Block {
+    let root = RootBlock::from_hashes(
+        vec![],
+        work,
+        prev,
+        0,
+        1_700_000_000 + height,
+        30,
+        height,
+        [0u8; 32],
+    );
+    Block {
+        root,
+        space: None,
+        content: None,
+    }
+}
+
 /// An honest block: one signed post worth `work`, with every sum correct.
 fn honest(height: u64, prev: [u8; 32], work: u64) -> Block {
     let ts = 1_700_000_000 + height;
@@ -271,6 +290,41 @@ async fn a_new_node_keeps_its_first_block() {
     }
 }
 
+/// One header on our OWN first block, with nothing behind it, claiming a huge
+/// amount of work. No work was done and no second block is needed.
+#[tokio::test]
+async fn one_empty_header_claiming_huge_work_is_never_adopted() {
+    for by_gossip in [false, true] {
+        let node = Node::synced().await;
+        let forged = bare(1, node.genesis, u64::MAX / 4);
+        if by_gossip {
+            node.gossip(&forged).await;
+        } else {
+            node.batch(&[forged.batch_entry()]).await;
+        }
+        assert!(!node.timer().await, "the timer adopted one forged header");
+        node.assert_intact("after one forged header");
+    }
+}
+
+/// As above, but the header comes with real bodies whose work does not add up
+/// to what it claims.
+#[tokio::test]
+async fn a_header_claiming_more_work_than_its_bodies_is_never_adopted() {
+    let node = Node::synced().await;
+    let mut forged = honest(1, node.genesis, HONEST);
+    forged.root.total_pow = u64::MAX / 4;
+    node.batch(&[forged.batch_entry()]).await;
+    assert!(!node.timer().await, "the timer adopted an inflated header");
+    node.assert_intact("after an inflated header");
+
+    // Directly on our tip there is no fork to resolve, only a false claim.
+    let mut forged = honest(TIP + 1, *node.chain.last().unwrap(), HONEST);
+    forged.root.total_pow = u64::MAX / 4;
+    node.batch(&[forged.batch_entry()]).await;
+    node.assert_intact("after an inflated header on our tip");
+}
+
 /// CONTROL. The 2026-08-01 recovery must keep working: an honest branch from a
 /// shared ancestor, truly heavier and complete, is adopted by the timer.
 #[tokio::test]
@@ -292,4 +346,23 @@ async fn an_honest_heavier_fork_is_still_adopted() {
         Some(node.chain[10]),
         "the shared part stays"
     );
+}
+
+/// CONTROL. Headers whose bodies never arrived count as unknown, not as light:
+/// once the bodies come, the branch is adopted.
+#[tokio::test]
+async fn a_fork_waits_for_its_bodies_and_is_adopted_when_they_come() {
+    let node = Node::synced().await;
+    let full = honest(11, node.chain[10], HONEST * 100);
+    let header_only = Block {
+        root: full.root.clone(),
+        space: None,
+        content: None,
+    };
+    node.batch(&[header_only.batch_entry()]).await;
+    assert!(!node.timer().await, "adopted on a header alone");
+    node.assert_intact("while the bodies are missing");
+    node.batch(&[full.batch_entry()]).await;
+    assert!(node.timer().await, "not adopted once complete");
+    assert_eq!(node.store.get_best_tip().unwrap(), Some(full.root.hash()));
 }
