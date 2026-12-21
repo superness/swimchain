@@ -10,7 +10,8 @@ name: Release Desktop
 #
 # Signing order matters: `sw.exe` is signed BEFORE build.sh stages it into the
 # bundle. Signing only the installer leaves the extracted sidecar unsigned,
-# which is the exact file Defender removed.
+# which is the exact file Defender removed. swimchain-desktop.exe and the
+# uninstaller are signed by Tauri itself while it packs (scripts/sign-windows.ps1).
 
 on:
   workflow_dispatch:
@@ -221,11 +222,35 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      # Everything bundled is now signed, so package.
+      # Compile first and pack second, so that the signing credentials are only
+      # present for the packing step and not for every dependency's build script.
+      - name: Build the desktop shell
+        shell: pwsh
+        working-directory: desktop-app
+        run: npx tauri build --no-bundle
+
+      # swimchain-desktop.exe must be signed BY Tauri, during packing: Tauri may
+      # patch the exe for each installer type, which would break a signature made
+      # before this step. 0.1.17 shipped it unsigned.
       - name: Package the Tauri bundle
         shell: pwsh
         working-directory: desktop-app
-        run: npx tauri build
+        env:
+          SIGNING: ${{ steps.signing.outputs.enabled }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          TRUSTED_SIGNING_ENDPOINT: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          TRUSTED_SIGNING_PROFILE: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+        run: |
+          if ($env:SIGNING -ne 'true') { npx tauri bundle; exit $LASTEXITCODE }
+          $script = (Resolve-Path scripts/sign-windows.ps1).Path
+          $cfg = @{ bundle = @{ windows = @{ signCommand = @{ cmd = 'pwsh'; args = @('-NoProfile', '-File', $script, '%1') } } } }
+          $file = Join-Path $env:RUNNER_TEMP 'tauri.signing.json'
+          $cfg | ConvertTo-Json -Depth 8 | Set-Content $file -Encoding utf8
+          npx tauri bundle --config $file
+          exit $LASTEXITCODE
 
       - name: Sign the installer and shell
         if: steps.signing.outputs.enabled == 'true'
@@ -259,25 +284,27 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       # Every executable that reaches a user's disk must be signed, not just the
-      # installer. Defender deleted the extracted sidecar, not the installer.
-      - name: Verify everything bundled is signed
+      # installer. So unpack both installers and look at what comes out. This
+      # fails the job, before anything is published, when signing is configured.
+      - name: Verify everything installed is signed
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
-        continue-on-error: true
         run: |
-          $targets = @('desktop-app/src-tauri/binaries/sw.exe')
-          $targets += (Get-ChildItem desktop-app/src-tauri/apps -Recurse -Filter *.exe -ErrorAction SilentlyContinue).FullName
-          $unsigned = @()
-          foreach ($t in $targets) {
-            $s = (Get-AuthenticodeSignature $t).Status
-            "{0,-12} {1}" -f $s, (Split-Path $t -Leaf)
-            if ($s -ne 'Valid') { $unsigned += $t }
+          $bundle = 'desktop-app/src-tauri/target/release/bundle'
+          $setup = @(Get-ChildItem "$bundle/nsis/*.exe"); $msi = @(Get-ChildItem "$bundle/msi/*.msi")
+          if ($setup.Count -ne 1 -or $msi.Count -ne 1) { throw "expected one .exe and one .msi, found $($setup.Count) and $($msi.Count)" }
+          foreach ($f in $setup + $msi) {
+            $s = (Get-AuthenticodeSignature $f.FullName).Status
+            "{0,-12} {1}" -f $s, $f.Name
+            if ($s -ne 'Valid') { throw "$($f.Name) is $s" }
           }
-          if ($unsigned.Count -gt 0) {
-            Write-Warning "$($unsigned.Count) bundled executable(s) NOT signed - Defender may delete them on user machines:"
-            $unsigned | ForEach-Object { Write-Warning "  $_" }
-          } else {
-            Write-Host "all $($targets.Count) bundled executables signed"
-          }
+          $a = Join-Path $env:RUNNER_TEMP 'from-setup'; $b = Join-Path $env:RUNNER_TEMP 'from-msi'
+          $p = Start-Process $setup[0].FullName -ArgumentList '/S', "/D=$a" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the setup program exited with $($p.ExitCode)" }
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$($msi[0].FullName)`"", '/qn', "TARGETDIR=`"$b`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "unpacking the msi exited with $($p.ExitCode)" }
+          ./desktop-app/scripts/verify-signed.ps1 $a
+          ./desktop-app/scripts/verify-signed.ps1 $b
 
       # Close the loop: the artifacts must actually carry the version we were
       # asked to build. Stamping without checking would just move the mismatch.
