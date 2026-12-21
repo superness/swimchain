@@ -646,10 +646,7 @@ fn main() {
             // Desktop shell settings (network selection persists across launches)
             let settings_path = base_data_dir.join("swimchain-desktop").join("settings.json");
             let settings = load_settings(&settings_path);
-            let network = settings
-                .network
-                .filter(|n| node_manager::VALID_NETWORKS.contains(&n.as_str()))
-                .unwrap_or_else(|| "testnet".to_string());
+            let network = node_manager::initial_network(settings.network, &data_dir_base);
 
             // Create node manager
             // Pass the BASE path (without suffix) because CLI auto-appends the network suffix

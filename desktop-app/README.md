@@ -112,13 +112,16 @@ Forum, Chat, Feed, Search, and Wiki (`desktop-app/scripts/build-clients.js`).
 The network is selectable at onboarding/unlock and from the status bar while
 running (switching stops the node). The selection is persisted in
 `<config dir>/swimchain-desktop/settings.json` and used on the next launch.
+With nothing saved, the app opens on mainnet, unless the only identity on disk
+is a testnet one (installs from when testnet was the default), in which case it
+stays on testnet.
 
 RPC port is always the node's default P2P port + 1 (`src/network/mode.rs`):
 
 | Network | P2P port | RPC port | Data dir suffix |
 |---------|----------|----------|-----------------|
-| Mainnet | 9735 | 9736 | (none) |
-| Testnet (default) | 19735 | 19736 | `-testnet` |
+| Mainnet (default) | 9735 | 9736 | (none) |
+| Testnet | 19735 | 19736 | `-testnet` |
 | Regtest | 29735 | 29736 | `-regtest` |
 
 Each network has its own data directory and therefore its own identity - if

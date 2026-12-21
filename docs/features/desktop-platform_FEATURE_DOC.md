@@ -415,7 +415,7 @@ iframe.contentWindow?.postMessage({
 | Testnet | 19736 | -testnet | --testnet |
 | Regtest | 29100 | -regtest | --regtest |
 
-**Current Default**: Testnet (hardcoded in `main.rs:204`)
+**Current Default**: Mainnet (`DEFAULT_NETWORK` in `node_manager.rs`). An install with no saved selection and only a testnet identity stays on testnet.
 
 ### Tauri Window Configuration (`tauri.conf.json`)
 
