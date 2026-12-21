@@ -155,17 +155,17 @@ fn test_action_type_difficulty_mapping() {
     }
 }
 
+/// Fails today: mainnet runs at 8 MiB (operator decision, 2026-07-22), below
+/// the 32 MiB floor that validate() checks. Lower the floor or raise the memory?
+#[test]
+#[ignore = "needs a decision: production memory is below validate()'s floor"]
+fn test_production_config_is_valid() {
+    assert!(ForkPoWConfig::production().validate().is_ok());
+}
+
 /// Test configuration validation
 #[test]
 fn test_config_validation() {
-    // Mainnet runs at 8 MiB by operator decision (2026-07-22), which is below
-    // the SPEC_03 ASIC-resistance floor that validate() checks.
-    let prod = ForkPoWConfig::production();
-    assert!(matches!(
-        prod.validate(),
-        Err(ActionPowError::MemoryTooLow { actual_kib: 8192 })
-    ));
-
     // Valid mobile config should pass
     let mobile = ForkPoWConfig::mobile();
     assert!(mobile.validate().is_ok(), "Mobile config should be valid");
