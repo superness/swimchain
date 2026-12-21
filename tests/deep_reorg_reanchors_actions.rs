@@ -56,8 +56,12 @@ fn block_with_actions(
     prev: [u8; 32],
     cumulative_pow: u64,
     fork_tag: u8,
-    actions: Vec<Action>,
+    mut actions: Vec<Action>,
 ) -> RootBlock {
+    // The block's work is the work of its actions: a reorg believes no more.
+    for (i, action) in actions.iter_mut().enumerate() {
+        action.pow_work = if i == 0 { cumulative_pow } else { 0 };
+    }
     let content = ContentBlock::new(
         [0x99; 32],
         SPACE,
@@ -79,7 +83,7 @@ fn block_with_actions(
         content_block_hashes: vec![content_hash],
         prev_space_hash: None,
         timestamp: 1_000_000 + height,
-        total_pow: 10,
+        total_pow: cumulative_pow,
         content_block_count: 1,
     };
     let space_hash = store.put_space_block(&space).expect("put space");

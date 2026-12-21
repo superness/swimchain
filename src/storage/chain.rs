@@ -27,6 +27,73 @@ use crate::types::error::StorageError;
 /// Block hash type alias (32 bytes)
 pub type BlockHash = [u8; 32];
 
+/// What the bodies we hold say about the work a header claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkEvidence {
+    /// Every body is here and every sum agrees.
+    Proven,
+    /// A body the header names is not here, so the claim cannot be judged yet.
+    Missing,
+    /// The claim is untrue, whatever else may arrive.
+    False,
+}
+
+/// Compare the work `root` claims with the bodies given for it.
+///
+/// A header's hash does not cover its LIST of space blocks, only their merkle
+/// root, and the same holds for a space block and its content blocks. So the
+/// lists and the actions are checked against those roots as well as the sums.
+#[must_use]
+pub fn work_evidence(
+    root: &RootBlock,
+    spaces: &[SpaceBlock],
+    contents: &[ContentBlock],
+) -> WorkEvidence {
+    fn sum(mut work: impl Iterator<Item = u64>) -> Option<u64> {
+        work.try_fold(0u64, |total, w| total.checked_add(w))
+    }
+
+    // Nothing named, so nothing can back the claim.
+    if root.space_block_hashes.is_empty() {
+        return if root.total_pow == 0 {
+            WorkEvidence::Proven
+        } else {
+            WorkEvidence::False
+        };
+    }
+    let spaces: std::collections::HashMap<BlockHash, &SpaceBlock> =
+        spaces.iter().map(|s| (s.hash(), s)).collect();
+    let contents: std::collections::HashMap<BlockHash, &ContentBlock> =
+        contents.iter().map(|c| (c.hash(), c)).collect();
+
+    let mut named = Vec::new();
+    for space_hash in &root.space_block_hashes {
+        let Some(space) = spaces.get(space_hash) else {
+            return WorkEvidence::Missing;
+        };
+        let mut held = Vec::new();
+        for content_hash in &space.content_block_hashes {
+            let Some(content) = contents.get(content_hash) else {
+                return WorkEvidence::Missing;
+            };
+            if content.verify_merkle_root().is_err()
+                || sum(content.actions.iter().map(|a| a.pow_work)) != Some(content.total_pow)
+            {
+                return WorkEvidence::False;
+            }
+            held.push(content.total_pow);
+        }
+        if space.verify_merkle_root().is_err() || sum(held.into_iter()) != Some(space.total_pow) {
+            return WorkEvidence::False;
+        }
+        named.push(space.total_pow);
+    }
+    if root.verify_merkle_root().is_err() || sum(named.into_iter()) != Some(root.total_pow) {
+        return WorkEvidence::False;
+    }
+    WorkEvidence::Proven
+}
+
 /// Chain storage using sled embedded database
 pub struct ChainStore {
     db: Db,
@@ -36,6 +103,10 @@ pub struct ChainStore {
     space_blocks: sled::Tree,
     /// Separate tree for content blocks
     content_blocks: sled::Tree,
+    /// Bodies of blocks that lost a fork race: evidence for the work their
+    /// headers claim, kept apart so that no index or feed ever shows them.
+    fork_space_blocks: sled::Tree,
+    fork_content_blocks: sled::Tree,
     /// Height index: height (u64 big-endian) -> BlockHash (canonical chain only)
     height_index: sled::Tree,
     /// Best tip tracking: stores the hash of the canonical chain tip
@@ -229,6 +300,8 @@ impl ChainStore {
         let root_blocks = db.open_tree("root_blocks")?;
         let space_blocks = db.open_tree("space_blocks")?;
         let content_blocks = db.open_tree("content_blocks")?;
+        let fork_space_blocks = db.open_tree("fork_space_blocks")?;
+        let fork_content_blocks = db.open_tree("fork_content_blocks")?;
         let height_index = db.open_tree("height_index")?;
         let best_tip = db.open_tree("best_tip")?;
 
@@ -289,6 +362,8 @@ impl ChainStore {
             root_blocks,
             space_blocks,
             content_blocks,
+            fork_space_blocks,
+            fork_content_blocks,
             height_index,
             best_tip,
             total_bytes: AtomicU64::new(total),
@@ -923,6 +998,18 @@ impl ChainStore {
     /// none heavier — so a caller can poll this cheaply on a timer.
     #[must_use]
     pub fn heaviest_adoptable_fork_tip(&self) -> Option<RootBlock> {
+        self.heaviest_fork_tip(true)
+    }
+
+    /// The heaviest linked fork branch we hold that CLAIMS to outweigh our tip,
+    /// whether or not we hold the bodies that would back the claim. For the
+    /// status report only: a node that waits for those bodies is not synced.
+    #[must_use]
+    pub fn heaviest_claimed_fork_tip(&self) -> Option<RootBlock> {
+        self.heaviest_fork_tip(false)
+    }
+
+    fn heaviest_fork_tip(&self, adoptable: bool) -> Option<RootBlock> {
         let our_weight = self
             .get_best_tip_block()
             .ok()
@@ -940,11 +1027,266 @@ impl ChainStore {
             let Ok(Some(weight)) = self.chain_weight(&block) else {
                 continue;
             };
-            if weight > our_weight && best.as_ref().is_none_or(|(w, _)| weight > *w) {
+            // A branch from another first block is never ours to adopt. Skip it
+            // here too, so that it cannot hide an honest branch behind it.
+            if weight > our_weight
+                && best.as_ref().is_none_or(|(w, _)| weight > *w)
+                && self.shares_our_history(&block)
+                // Claimed work is only a claim until we hold what backs it.
+                && (!adoptable || self.may_displace(&block).unwrap_or(false))
+            {
                 best = Some((weight, block));
             }
         }
         best.map(|(_, block)| block)
+    }
+
+    /// Keep the bodies of a block that lost a fork race, as evidence for the
+    /// work its header claims. They stay out of the ordinary block trees and
+    /// indexes: a losing block's posts must not appear anywhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if serialization or storage fails.
+    pub fn put_fork_bodies(
+        &self,
+        spaces: &[SpaceBlock],
+        contents: &[ContentBlock],
+    ) -> Result<(), StorageError> {
+        for space in spaces {
+            self.fork_space_blocks
+                .insert(space.hash(), bincode::serialize(space)?)?;
+        }
+        for content in contents {
+            self.fork_content_blocks
+                .insert(content.hash(), bincode::serialize(content)?)?;
+        }
+        Ok(())
+    }
+
+    fn space_body(&self, hash: &BlockHash) -> Result<Option<SpaceBlock>, StorageError> {
+        if let Some(space) = self.get_space_block(hash)? {
+            return Ok(Some(space));
+        }
+        match self.fork_space_blocks.get(hash)? {
+            Some(data) => Ok(Some(bincode::deserialize(&data)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn content_body(&self, hash: &BlockHash) -> Result<Option<ContentBlock>, StorageError> {
+        if let Some(content) = self.get_content_block(hash)? {
+            return Ok(Some(content));
+        }
+        match self.fork_content_blocks.get(hash)? {
+            Some(data) => Ok(Some(bincode::deserialize(&data)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the work `root` claims is backed by bodies we hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns error if a database read or deserialization fails.
+    pub fn block_work(&self, root: &RootBlock) -> Result<WorkEvidence, StorageError> {
+        let mut spaces = Vec::new();
+        let mut contents = Vec::new();
+        for space_hash in &root.space_block_hashes {
+            let Some(space) = self.space_body(space_hash)? else {
+                continue;
+            };
+            for content_hash in &space.content_block_hashes {
+                if let Some(content) = self.content_body(content_hash)? {
+                    contents.push(content);
+                }
+            }
+            spaces.push(space);
+        }
+        Ok(work_evidence(root, &spaces, &contents))
+    }
+
+    /// Whether `tip` may take the place of our blocks. A branch that starts at
+    /// our tip takes nothing away and needs no proof: headers-first sync gets
+    /// its bodies later. Any other must come with the bodies that back it.
+    fn may_displace(&self, tip: &RootBlock) -> Result<bool, StorageError> {
+        let our_height = self.get_latest_height()?;
+        let mut cursor = tip.clone();
+        while our_height.is_some_and(|ours| cursor.height > ours) {
+            match self.get_root_block(&cursor.prev_root_hash)? {
+                Some(parent) if parent.height < cursor.height => cursor = parent,
+                _ => break,
+            }
+        }
+        if our_height.is_none() || self.get_best_tip()? == Some(cursor.hash()) {
+            return Ok(true);
+        }
+        let evidence = self.branch_work(tip)?;
+        if evidence != WorkEvidence::Proven {
+            log::debug!(
+                "[CHAIN] Not adopting branch {} (height {}): its claimed work is {:?}",
+                hex::encode(&tip.hash()[..8]),
+                tip.height,
+                evidence
+            );
+        }
+        Ok(evidence == WorkEvidence::Proven)
+    }
+
+    /// Whether every block between `tip` and our canonical chain has its
+    /// claimed work backed by bodies we hold, with no action counted twice:
+    /// not within the branch, and not one that our shared history already has.
+    ///
+    /// This does NOT prove that the work was done: an action carries the amount
+    /// of its work but not the challenge, so nobody can recompute it from the
+    /// chain (see `validate_action_pow`).
+    ///
+    /// # Errors
+    ///
+    /// Returns error if a database read or deserialization fails.
+    pub fn branch_work(&self, tip: &RootBlock) -> Result<WorkEvidence, StorageError> {
+        use crate::blocks::builder::BlockBuilder;
+
+        let mut branch = Vec::new();
+        let mut cursor = tip.clone();
+        // Height of the last shared block, if there is one.
+        let shared = loop {
+            if self.get_root_hash_at_height(cursor.height)? == Some(cursor.hash()) {
+                break Some(cursor.height);
+            }
+            match self.block_work(&cursor)? {
+                WorkEvidence::Proven => {}
+                other => return Ok(other),
+            }
+            let prev = cursor.prev_root_hash;
+            branch.push(cursor);
+            if prev == [0u8; 32] {
+                break None;
+            }
+            cursor = match self.get_root_block(&prev)? {
+                Some(parent) => parent,
+                None => return Ok(WorkEvidence::Missing),
+            };
+        };
+
+        let mut seen = std::collections::HashSet::new();
+        for root in &branch {
+            for space_hash in &root.space_block_hashes {
+                let Some(space) = self.space_body(space_hash)? else {
+                    return Ok(WorkEvidence::Missing);
+                };
+                for content_hash in &space.content_block_hashes {
+                    let Some(content) = self.content_body(content_hash)? else {
+                        return Ok(WorkEvidence::Missing);
+                    };
+                    for action in content.actions.iter().filter(|a| a.pow_work > 0) {
+                        if !seen.insert(action.hash()) {
+                            return Ok(WorkEvidence::False);
+                        }
+                        let id = BlockBuilder::action_hash(action);
+                        if let (Some(at), Some(shared)) = (self.is_action_finalized(&id)?, shared) {
+                            if at <= shared
+                                && self.canonical_block_contains_action(at, &id)? == Some(true)
+                            {
+                                return Ok(WorkEvidence::False);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(WorkEvidence::Proven)
+    }
+
+    /// Blocks whose bodies we must fetch before a branch that claims to be
+    /// heavier than ours can be judged. Without asking for them, a branch that
+    /// reached us as headers would never be adopted, however honest.
+    ///
+    /// Bounded: at most `limit` hashes, shared out between the branches so that
+    /// one branch cannot use up the whole list.
+    #[must_use]
+    pub fn unproven_fork_blocks(&self, limit: usize) -> Vec<BlockHash> {
+        let Ok(Some(our_tip)) = self.get_best_tip_block() else {
+            return Vec::new();
+        };
+        let our_weight = self.chain_weight(&our_tip).ok().flatten().unwrap_or(0);
+        let mut lists: Vec<Vec<BlockHash>> = Vec::new();
+        for tip in self.fork_branch_tips().unwrap_or_default() {
+            let Ok(Some(mut cursor)) = self.get_root_block(&tip) else {
+                continue;
+            };
+            match self.chain_weight(&cursor) {
+                Ok(Some(weight)) if weight > our_weight && self.shares_our_history(&cursor) => {}
+                _ => continue,
+            }
+            let mut wanted = Vec::new();
+            while self.get_root_hash_at_height(cursor.height).ok().flatten() != Some(cursor.hash())
+            {
+                match self.block_work(&cursor) {
+                    Ok(WorkEvidence::Missing) => wanted.push(cursor.hash()),
+                    Ok(WorkEvidence::Proven) => {}
+                    // Never adoptable, so nothing to ask for.
+                    _ => {
+                        wanted.clear();
+                        break;
+                    }
+                }
+                match self.get_root_block(&cursor.prev_root_hash) {
+                    Ok(Some(parent)) => cursor = parent,
+                    _ => break,
+                }
+            }
+            // Oldest first.
+            wanted.reverse();
+            lists.push(wanted);
+        }
+        let mut out = Vec::new();
+        for i in 0..limit {
+            for list in &lists {
+                if let Some(hash) = list.get(i) {
+                    if out.len() < limit && !out.contains(hash) {
+                        out.push(*hash);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `block` claims to start a chain (height 0, or no parent) without
+    /// being the first block of ours.
+    ///
+    /// Always false for a store with no height-0 block (a fresh store, or a
+    /// chain older than the genesis anchor): there is nothing to compare with.
+    /// A read error counts as foreign, so a failing disk cannot open the door.
+    #[must_use]
+    pub fn is_foreign_first_block(&self, block: &RootBlock) -> bool {
+        if block.height != 0 && block.prev_root_hash != [0u8; 32] {
+            return false;
+        }
+        match self.get_root_hash_at_height(0) {
+            Ok(Some(ours)) => ours != block.hash(),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
+    /// Whether `block`'s stored ancestry leads back into our canonical chain
+    /// (or, in a store with no height-0 block, to any first block).
+    fn shares_our_history(&self, block: &RootBlock) -> bool {
+        let mut cursor = block.clone();
+        loop {
+            if self.get_root_hash_at_height(cursor.height).ok().flatten() == Some(cursor.hash()) {
+                return true;
+            }
+            if cursor.prev_root_hash == [0u8; 32] {
+                return !self.is_foreign_first_block(&cursor);
+            }
+            match self.get_root_block(&cursor.prev_root_hash) {
+                Ok(Some(parent)) => cursor = parent,
+                _ => return false,
+            }
+        }
     }
 
     /// Generate a Bitcoin-style locator for the current chain.
@@ -2452,10 +2794,21 @@ impl ChainStore {
 
             new_chain.push((height, hash));
 
-            // Reached the new chain's genesis without meeting our canonical
-            // chain — the whole chain is its own ancestry (shared genesis on an
-            // isolated network), so treat genesis as the ancestor and stop.
+            // Reached the new chain's first block without meeting our canonical
+            // chain. If we have a first block of our own, this is another
+            // history, not a fork of ours, whatever it weighs: on 2026-12-21 a
+            // node lost 5,281 mainnet blocks to a 40-block chain that got this
+            // far. Only a store that has no height-0 block yet may take it.
             if cursor.prev_root_hash == [0u8; 32] {
+                if self.is_foreign_first_block(&cursor) {
+                    log::warn!(
+                        "[CHAIN] Refusing chain with tip {} (height {}): its first block {} is not ours",
+                        hex::encode(&new_tip.hash()[..8]),
+                        new_tip.height,
+                        hex::encode(&hash[..8])
+                    );
+                    return Ok(None);
+                }
                 break;
             }
 
@@ -2463,6 +2816,14 @@ impl ChainStore {
                 Some(b) => b,
                 None => return Ok(None), // ancestry incomplete — defer, no mutation
             };
+        }
+
+        // Taking blocks of ours away needs more than a claim. `chain_weight` adds
+        // up numbers that the sender wrote: one empty header claiming a huge
+        // `total_pow` outweighed a whole chain. So the branch must come with the
+        // bodies that back its claims.
+        if !self.may_displace(new_tip)? {
+            return Ok(None);
         }
 
         // Phase 2 (mutate): the ancestry is complete, apply the reorg.
@@ -5234,6 +5595,54 @@ mod tests {
         blocks
     }
 
+    /// As `build_chain`, but each block's work is backed by one action, and its
+    /// bodies are in `store`: what a peer really sends.
+    fn build_backed_chain(
+        store: &ChainStore,
+        start_prev: BlockHash,
+        start_height: u64,
+        count: u64,
+        pow_base: u64,
+        fork_tag: u8,
+    ) -> Vec<RootBlock> {
+        use crate::blocks::{Action, BranchPath};
+        let mut blocks = Vec::new();
+        let mut prev = start_prev;
+        for height in start_height..start_height + count {
+            let mut action =
+                Action::new_sponsor([fork_tag; 32], [height as u8; 32], height, [0; 64]);
+            action.pow_work = pow_base + height;
+            let content = ContentBlock::new(
+                action.hash(),
+                [0u8; 32],
+                vec![action],
+                None,
+                height,
+                BranchPath::root(),
+            )
+            .unwrap();
+            let space = SpaceBlock::from_content_blocks(
+                [0u8; 32],
+                std::slice::from_ref(&content),
+                None,
+                height,
+            );
+            let root = RootBlock::from_space_blocks(
+                std::slice::from_ref(&space),
+                prev,
+                0,
+                height,
+                1,
+                height,
+                [fork_tag; 32],
+            );
+            store.put_fork_bodies(&[space], &[content]).unwrap();
+            prev = root.hash();
+            blocks.push(root);
+        }
+        blocks
+    }
+
     // A node on a minority fork must adopt a heavier fork that diverged BELOW
     // its current tip, once that fork's blocks are present. Regression test for
     // the stuck-at-height-12 bug: previously update_best_tip_if_heavier only
@@ -5315,7 +5724,7 @@ mod tests {
         // Fork B: heights 6..=16, heavier (pow_base 1000). Store 6..=15 as RAW
         // only — present but not canonical, exactly the state after a locator
         // sync delivers the fork's ancestry.
-        let fork_b = build_chain(fork_point, 6, 11, 1000, 0xBB);
+        let fork_b = build_backed_chain(&store, fork_point, 6, 11, 1000, 0xBB);
         for b in &fork_b[..fork_b.len() - 1] {
             store.put_root_block(b).unwrap();
         }
@@ -5378,7 +5787,7 @@ mod tests {
         }
 
         // Heavier fork B tip, but its ancestry (6..=15) is absent.
-        let fork_b = build_chain(fork_point, 6, 11, 1000, 0xBB);
+        let fork_b = build_backed_chain(&store, fork_point, 6, 11, 1000, 0xBB);
         let (_, is_new_tip) = store
             .put_root_block_with_fork_resolution(fork_b.last().unwrap())
             .unwrap();
