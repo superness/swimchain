@@ -1,0 +1,155 @@
+name: Build Linux node
+
+# Builds the Linux node program (`sw`, x86_64) and publishes it as a GitHub
+# pre-release, so a server can fetch a program whose commit and SHA-256 are
+# known instead of one built by hand.
+#
+# Run it from the Actions tab, or:
+#   gh workflow run build-node-linux.yml --ref main -f tag=node-v0.1.18
+#
+# Tags: `node-v<version>`, e.g. node-v0.1.18. Any other shape is refused, so
+# this workflow can never touch a desktop release (`desktop-v...`). A tag stays
+# on its commit: running again on the same commit replaces the two files, and a
+# different commit needs a new version.
+#
+# Always a pre-release and never "latest": "latest" is for the apps people
+# install, and a bare server program must not take that place.
+#
+# Any branch can be built; only main is published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag: node-v<version>, e.g. node-v0.1.18"
+        required: true
+        default: node-v0.1.18
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-node-linux
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build sw (Linux x86_64)
+    # Pinned, not ubuntu-latest: a program built on a newer system can need a
+    # newer glibc than an Ubuntu 24.04 server has (2.39), and then not start.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Check the tag
+        id: tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^node-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag must look like node-v1.2.3."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # No cargo cache, unlike ci.yml: this runs rarely, and a program that gets
+      # published should come from a clean build.
+      - name: Build the node binary
+        run: cargo build --release --locked --bin sw
+
+      - name: Name it, hash it, check that it starts
+        id: pack
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          mkdir dist
+          cp target/release/sw dist/sw-linux-x86_64
+          cd dist
+          kind="$(file -b sw-linux-x86_64)"
+          echo "$kind"
+          if [[ "$kind" != "ELF 64-bit LSB"*"x86-64"* ]]; then
+            echo "::error::Not a Linux x86_64 program."
+            exit 1
+          fi
+          version="$(./sw-linux-x86_64 --version)"
+          hash="$(sha256sum sw-linux-x86_64 | cut -d' ' -f1)"
+          printf '%s  %s\n' "$hash" sw-linux-x86_64 > sw-linux-x86_64.sha256
+          echo "sha256=$hash" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Linux node program, $TAG"
+            echo
+            echo "- SHA-256: \`$hash\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- \`sw --version\`: \`$version\` (the crate's version, not the tag's)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sw-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish the pre-release
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sw-linux-x86_64
+
+      - name: Create or update the pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          HASH: ${{ needs.build.outputs.sha256 }}
+        run: |
+          sha256sum --check sw-linux-x86_64.sha256
+          [ "$(cut -d' ' -f1 sw-linux-x86_64.sha256)" = "$HASH" ]
+
+          at="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")"
+          if [ -n "$at" ] && [ "$at" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is already on $at, not $GITHUB_SHA. Use a new version."
+            exit 1
+          fi
+
+          {
+            echo "The Swimchain node program for Linux servers (x86_64, glibc 2.39 or newer, e.g. Ubuntu 24.04)."
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- SHA-256: \`$HASH\`"
+            echo
+            echo "Check a download with \`sha256sum --check sw-linux-x86_64.sha256\`."
+            echo "\`sw --version\` prints the crate's version, not this tag's, so go by the SHA-256."
+            echo
+            echo "Node programs are tagged \`node-v<version>\`. They are pre-releases and never the latest release, which is for the apps people install."
+          } > notes.md
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" sw-linux-x86_64 sw-linux-x86_64.sha256 --clobber
+            gh release edit "$TAG" --prerelease --latest=false --title "Linux node ${TAG#node-v}" --notes-file notes.md
+          else
+            gh release create "$TAG" sw-linux-x86_64 sw-linux-x86_64.sha256 \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Linux node ${TAG#node-v}" --notes-file notes.md
+          fi
